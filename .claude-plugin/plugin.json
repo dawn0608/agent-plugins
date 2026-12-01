@@ -1,0 +1,8 @@
+{
+  "name": "footer-status",
+  "version": "0.6.10",
+  "description": "Shows the directory, model, effort, and context usage at the right of the prompt footer",
+  "author": {
+    "name": "Dawn"
+  }
+}

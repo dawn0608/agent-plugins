@@ -1,0 +1,4 @@
+{
+  "description": "footer-status hooks module",
+  "modules": ["./register.js"]
+}

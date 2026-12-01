@@ -1,0 +1,11 @@
+{
+  "name": "dawn-mods",
+  "owner": { "name": "Dawn" },
+  "plugins": [
+    {
+      "name": "footer-status",
+      "source": "./",
+      "description": "Shows the directory, model, effort, and context usage at the right of the prompt footer"
+    }
+  ]
+}
