@@ -310,6 +310,7 @@ test('a compaction in progress hides the old figure until it ends', async ($, on
       rateLimits: [],
     },
   }))
+  on('session.measure', () => ({ changed: ['context'] }))
   on('session.compact', async () => {
     await new Promise<void>((resolve) => {
       release = resolve
@@ -321,11 +322,15 @@ test('a compaction in progress hides the old figure until it ends', async ($, on
   const ui = await $.ui.mount(SITE)
   expect(await ui.find({ type: 'Text', text: /64%/ })).toBeDefined()
 
-  tokens = undefined
   const running = $.session.compact({ trigger: 'manual', messages: [MESSAGE] })
   await clock.settle()
   expect(await ui.find({ type: 'Text', text: /64%/ })).toBe(undefined)
 
+  // The host can measure the old window while compaction is still running.
+  await $.session.measure({ context: { window: 1000000, tokens }, rateLimits: [], changed: ['context'] })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: /64%/ })).toBe(undefined)
+  tokens = undefined
   release?.()
   await running
   await clock.settle()

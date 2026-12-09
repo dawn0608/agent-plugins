@@ -98,7 +98,7 @@ test('session.measure invalidates when the context fill moved', async ($, on) =>
   expect(calls.count()).toBe(1)
 })
 
-test('session.measure ignores a rate-limit-only change', async ($, on) => {
+test('session.measure redraws the native footer on a rate-limit-only change', async ($, on) => {
   on('session.measure', () => ({ changed: ['rateLimits'] }))
   const calls = countInvalidations(on)
 
@@ -107,7 +107,18 @@ test('session.measure ignores a rate-limit-only change', async ($, on) => {
     rateLimits: [],
     changed: ['rateLimits'],
   })
-  expect(calls.count()).toBe(0)
+  expect(calls.count()).toBe(1)
+})
+
+test('session.measure coalesces context and quota changes from the same event', async ($, on) => {
+  on('session.measure', () => ({ changed: ['context', 'rateLimits'] }))
+  const calls = countInvalidations(on)
+  await $.session.measure({
+    context: { percent: 5, window: 1000000 },
+    rateLimits: [],
+    changed: ['context', 'rateLimits'],
+  })
+  expect(calls.count()).toBe(1)
 })
 
 test('turn.complete invalidates after a main-loop reply', async ($, on) => {
@@ -226,6 +237,33 @@ test('a changed directory is picked up while the footer is drawn', async ($, on)
   cwd = '/work/two'
   await clock.advance(1000)
   expect(calls.count()).toBe(1)
+  await ui.unmount()
+})
+
+test('quota signals redraw once and polling recovers a missed window update', async ($, on) => {
+  const clock = mock.clock(on)
+  const context = { window: 1000000 }
+  const rateLimits = [{ kind: 'five_hour', percentUsed: 10 }]
+  on('session.id', () => ({ value: 's' }))
+  on('session.model', () => ({ value: 'm' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context, rateLimits } }))
+  on('session.measure', () => ({ changed: ['rateLimits'] }))
+  mock.env(on, {})
+  on('settings.read', () => ({ value: {} }))
+  const calls = countInvalidations(on)
+  const ui = await $.ui.mount(SITE)
+  await clock.advance(1000)
+  calls.reset()
+
+  rateLimits[0].percentUsed = 12
+  await $.session.measure({ context, rateLimits, changed: ['rateLimits'] })
+  expect(calls.count()).toBe(1)
+  await clock.advance(1000)
+  expect(calls.count()).toBe(1)
+
+  rateLimits[0].percentUsed = 32
+  await clock.advance(1000)
+  expect(calls.count()).toBe(2)
   await ui.unmount()
 })
 

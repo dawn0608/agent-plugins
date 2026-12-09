@@ -48,7 +48,9 @@ let compacting = false
 let transitionTimer
 let pollTimer
 let pollInFlight = false
+let pollGeneration = 0
 let pollKey
+let lastMeasurement
 // Counts the classic SessionStart hooks seen: a compaction raises one before
 // its own `next(e)` returns, so the post-compaction reset runs only if it did
 // not already happen.
@@ -121,6 +123,8 @@ function resetFullReading() {
 function markSession(id) {
   if (id === undefined || id === knownSessionId) return false
   knownSessionId = id
+  pollGeneration += 1
+  lastMeasurement = undefined
   knownTurns = undefined
   liveTokensStale = false
   resetFullReading()
@@ -180,12 +184,20 @@ function requestFullReading($, sessionId, model) {
   })
 }
 
+function measurementKey({ context, rateLimits }) {
+  const windows = (rateLimits ?? []).map(({ kind, percentUsed, resetsAt }) =>
+    JSON.stringify([kind, Math.round(percentUsed), resetsAt]),
+  ).sort()
+  return JSON.stringify([context?.percent, context?.tokens, context?.window, windows])
+}
+
 function startPolling($) {
   if (pollTimer) return
   try {
     pollTimer = $.clock.every(POLL_MS, async () => {
       if (pollInFlight) return
       pollInFlight = true
+      const generation = pollGeneration
       try {
         const [id, model, cwd, turns, usage] = await Promise.all([
           $.session.id().catch(() => undefined),
@@ -194,20 +206,16 @@ function startPolling($) {
           $.session.turns().catch(() => undefined),
           $.session.usage().catch(() => undefined),
         ])
-        const context = usage?.context
-        const key = JSON.stringify([
-          id,
-          model,
-          cwd,
-          turns,
-          usage?.startedAt,
-          context?.percent,
-          context?.tokens,
-          context?.window,
-        ])
-
+        // A slow read from the previous session/model must not reset the new window.
+        if (generation !== pollGeneration) return
+        const key = JSON.stringify([id, model, cwd, turns, usage?.startedAt])
         const sessionChanged = markSession(id)
         let redraw = sessionChanged
+        if (usage) {
+          const measured = measurementKey(usage)
+          if (measured !== lastMeasurement) redraw = true
+          lastMeasurement = measured
+        }
         if (model !== undefined && model !== currentModel) {
           currentModel = model
           resetFullReading()
@@ -253,6 +261,7 @@ export function register(on) {
   // SessionStart that follows the new session's bind is the reliable redraw,
   // and the poll catches a host that raises neither.
   on('session.end', async ($, e, next) => {
+    pollGeneration += 1
     if (e.reason === 'clear' || e.reason === 'resume') {
       transitioning = true
       compacting = false
@@ -273,6 +282,12 @@ export function register(on) {
         transitionTimer = undefined
       }
     }
+    if (e.reason !== 'clear' && e.reason !== 'resume') {
+      pollTimer?.cancel()
+      pollTimer = undefined
+      cancelTransitionTimer()
+      resetFullReading()
+    }
     const result = await next(e)
     if (e.reason === 'clear' || e.reason === 'resume') {
       $.ui.invalidate('ui.render')
@@ -285,6 +300,7 @@ export function register(on) {
   // read. This is the redraw that makes /clear reset immediately.
   on('classic.SessionStart', async ($, e, next) => {
     sessionStartSeq += 1
+    pollGeneration += 1
     markSession(await $.session.id().catch(() => undefined))
     transitioning = false
     compacting = false
@@ -311,6 +327,7 @@ export function register(on) {
   // /model, the picker, an SDK switch, an automatic fallback or a resume:
   // redraw at once; the poll is the fallback.
   on('classic.PostModelSwitch', async ($, e, next) => {
+    pollGeneration += 1
     resetFullReading()
     $.ui.invalidate('ui.render')
     return next(e)
@@ -373,8 +390,9 @@ export function register(on) {
 
   on('session.measure', async ($, e, next) => {
     const result = await next(e)
-    if (e.changed.includes('context')) {
-      compacting = false
+    if (e.changed.includes('context') || e.changed.includes('rateLimits')) {
+      // The next local poll should not draw the same measurement twice.
+      lastMeasurement = measurementKey(e)
       $.ui.invalidate('ui.render')
     }
     return result
@@ -389,13 +407,16 @@ export function register(on) {
       compacting = true
       $.ui.invalidate('ui.render')
     }
-    const result = await next(e)
-    if (main) {
-      compacting = false
-      if (result.skip === undefined && seq === sessionStartSeq) resetFullReading()
-      $.ui.invalidate('ui.render')
+    try {
+      const result = await next(e)
+      if (main && result.skip === undefined && seq === sessionStartSeq) resetFullReading()
+      return result
+    } finally {
+      if (main) {
+        compacting = false
+        $.ui.invalidate('ui.render')
+      }
     }
-    return result
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -444,15 +465,14 @@ export function register(on) {
 
     await loadEffort($)
 
-    let usage
-    try {
-      usage = await $.session.usage({ breakdown: 'summary' })
-    } catch {
-      usage = undefined
-    }
-
     let percent
     if (!transitioning && !compacting) {
+      let usage
+      try {
+        usage = await $.session.usage({ breakdown: 'summary' })
+      } catch {
+        usage = undefined
+      }
       const exact =
         fullReading?.sessionId === sessionId && fullReading?.model === model
           ? fullReading.percent

@@ -65,7 +65,7 @@
 - 模型：每次 `SessionMode` 渲染时调用 `$.session.model()`，始终读实时值；`classic.PostModelSwitch`（`/model`、选择器、SDK 切换、自动回退、resume）立即重绘；另以 1 秒间隔轮询会话 id、模型名、当前目录、用户轮次数和 `$.session.usage()`（不计算 breakdown，开销可忽略），任一变化即 `$.ui.invalidate('ui.render')`，作为兜底。`turn.step` 的 `model` 不写入缓存：它是引擎为该步解析出的模型 id，与 `/model` 展示的名字可能不同，写入会让轮询与渲染互相覆盖、反复重置 `/context` 读数；模型变化统一交给 `PostModelSwitch`、轮询和渲染时的比较。
 - 目录：会话开始后保持不变；只有会话的工作目录真的变化时才更新——`/cd`、宿主切换目录、worktree 移动由 `classic.CwdChanged` 立即重绘，工作目录内的 shell `cd` 不影响它。每次渲染调用 `$.session.cwd()` 取最后一段；轮询签名包含 cwd 作为兜底。
 - 上下文：
-  - 每次渲染调用 `$.session.usage({ breakdown: 'summary' })`；`summary` 只在本地估算、不发 token-count 请求，用于读取 `tokens` 与 `rawMaxTokens`。
+  - 窗口可用时，每次渲染调用 `$.session.usage({ breakdown: 'summary' })`；`summary` 只在本地估算、不发 token-count 请求，用于读取 `tokens` 与 `rawMaxTokens`。
   - 无 `tokens` 且无当前状态的 `full` 读数时，后台发起一次 `$.session.usage({ breakdown: 'full' })`。它按工具和内存文件逐个计数，与 `/context` 同口径；同一会话/模型只读一次，期间不重复发起。
   - `full` 失败时先用 `summary` 估算顶上，并按 5 秒起、每次翻倍、封顶 60 秒的退避自动重试，最多 5 次；重试定时器在状态变化时作废。任何状态变化（会话、模型、压缩、引擎合并设置）都会清空失败标记并允许立即重读，避免刚失败后执行 `/compact` 仍沿用冷却而停留在估算值。
   - `full` 读数按 `{ sessionId, model }` 校验；`/clear`、`/resume`、`/compact`、`/model` 或窗口变化时作废并重新读取。
@@ -83,7 +83,7 @@
   - `session.compact`（非 `precompute`、非子代理）：压缩开始即隐藏旧值（压缩可能持续十秒以上，旧值此时不成立）；`next(e)` 返回后重绘并读取新的 `full` 读数。`classic.SessionStart`（`compact`）先到时避免重复重置。
   - `turn.start`：重绘，让已切换的模型先显示出来。
   - `turn.complete`：在引擎结束步骤之后重绘，第一轮回复一完成就显示上下文百分比；未中止的回合结束后恢复使用 live tokens（回退后的精确读数不再压制它）。
-  - `session.measure`：`changed` 含 `context` 时重绘。
+  - 引擎通过 `session.measure` 报告上下文或额度变动时重绘一次。五小时和每周额度沿用宿主数据。同一条事件同时更新两项也只重绘一次。
   - `turn.step`：主循环请求的 effort 变化（含切换后首次生效）时重绘；每次主循环响应流结束后再重绘一次，让上下文百分比在每条响应后立即更新，不必等下一次轮询（子代理的 step 不触发）。
   - `classic.PostModelSwitch`：模型切换（含自动回退、resume）立即重绘。
   - `settings.read`：引擎重新合并设置时按上面的优先级更新 effort 并重绘。
@@ -119,11 +119,11 @@ footer-status/
   - `settings.read`：引擎重新合并设置（保存的 effort / 模型变化）时刷新。
   - `turn.start`：主循环开始时重绘。
   - `turn.step`：主循环 effort 刷新（不再处理 model）。
-  - `session.measure`：上下文用量变化时刷新。
+  - `session.measure` 在上下文或宿主额度变化时刷新。
   - `session.compact`：压缩开始隐藏旧值，结束后刷新并读取新的 `full` 读数。
   - `turn.complete`：首条及后续回复完成时刷新上下文百分比。
   - `session.end`：`/clear`、resume 开始时立即隐藏旧值，并设置过渡超时。
-- 轮询每秒一次，读取会话 id、模型名、用户轮次数和用量签名（不计算 breakdown）；任一变化时重绘。事件覆盖不到的路径由它兜底。
+- 轮询每秒一次，读取会话 id、模型名、用户轮次数和用量签名（不计算 breakdown）；任一变化时重绘。用量签名包含额度窗口、整数百分比和重置时间。已经处理过的用量事件不会在下一次轮询重复重绘。跨会话或模型切换的旧轮询结果会丢弃。退出时取消轮询与重试。
 - 不自行联网、不执行 shell、不读写用户文件。无响应时读取 `full` breakdown 会让引擎向 API 发送 token-count 请求（与 `/context` 相同），每个会话状态一次。
 - 安装：终端会话执行 `/plugin install footer-status --marketplace dawn0608/footer-status`，或 `claude plugin install footer-status --marketplace dawn0608/footer-status`；桌面端在 Plugins → Add marketplace 填入仓库。
 
