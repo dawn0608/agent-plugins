@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
+import { execFileSync } from "node:child_process";
+import { mergeHooks } from "./hook-config.mjs";
 import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 
@@ -57,7 +59,10 @@ function installFiles(src, dest, files) {
   const stage = fs.mkdtempSync(path.join(path.dirname(dest), ".install-"));
   try {
     if (!fs.existsSync(dest)) {
-      for (const name of files) fs.copyFileSync(path.join(src, name), path.join(stage, name));
+      for (const name of files) {
+        fs.mkdirSync(path.dirname(path.join(stage, name)), {recursive:true});
+        fs.copyFileSync(path.join(src, name), path.join(stage, name));
+      }
       try { fs.renameSync(stage, dest); }
       catch (err) { if (!fs.existsSync(dest)) throw err; }
     }
@@ -66,6 +71,22 @@ function installFiles(src, dest, files) {
       if (hash(src) !== hash(dest)) throw Error("安装文件与此版本不一致：" + path.join(dest, name));
     }
   } finally { fs.rmSync(stage, { recursive: true, force: true }); }
+}
+
+export function selectCheckout(root, folder) {
+  const file = path.join(root, "checkout.json");
+  if (folder === null) {
+    fs.rmSync(file, {force:true});
+    console.log("已切换到安装的稳定版。");
+    return;
+  }
+  const dir = fs.realpathSync(folder);
+  const top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], {encoding:"utf8"}).trim();
+  if (fs.realpathSync(top) !== dir || !["notifications.mjs","statusline.mjs"].every(f => fs.statSync(path.join(dir, f)).isFile())) {
+    throw Error("请指定 agy-footer 的 Git 仓库根目录。");
+  }
+  replace(file, read(file), JSON.stringify(dir) + "\n");
+  console.log("已关联本机源码：" + dir);
 }
 
 export function install(src) {
@@ -81,18 +102,36 @@ export function install(src) {
   const version = fs.readFileSync(path.join(src, "VERSION"), "utf8").trim();
   if (!/^v\d+\.\d+\.\d+$/.test(version)) throw Error("安装包版本号无效。");
   const renderer = win ? "agy-render.exe" : "agy-render";
-  const files = win ? [renderer, "StatusHost.exe"] : [renderer, "agy-terminal", "copy-notice", "footer.tmux.conf"];
+  const files = win ? [renderer, "StatusHost.exe", "notify.ps1", "antigravity.png"] :
+    [renderer, "agy-terminal", "copy-notice", "footer.tmux.conf",
+      ...["Info.plist", "MacOS/Notify", "Resources/Antigravity.icns", "_CodeSignature/CodeResources"].map(f => "Antigravity CLI.app/Contents/" + f)];
+  const hooksFile = path.join(home, ".gemini", "config", "hooks.json");
+  const previousHooks = read(hooksFile);
+  const hooks = previousHooks === null ? {} : JSON.parse(previousHooks.replace(/^\uFEFF/, ""));
+  if (!hooks || typeof hooks !== "object" || Array.isArray(hooks)) throw Error("hooks.json 应为 JSON 对象。");
   const releases = path.join(root, "releases");
   fs.mkdirSync(releases, { recursive: true });
   const dest = path.join(releases, version + "-" + process.platform + "-" + process.arch);
   installFiles(src, dest, [...files, "VERSION", "LICENSE", "THIRD-PARTY.txt"]);
   const host = path.join(dest, win ? "StatusHost.exe" : renderer);
   const command = win ? '"' + host + '"' : shellQuote(host);
+  const core = path.join(dest, renderer);
+  const hook = (win ? '"' + core + '"' : shellQuote(core)) + " --notify";
+  const before = JSON.stringify(hooks);
+  mergeHooks(hooks, hook, home, win);
+  if (win) {
+    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", path.join(dest,"notify.ps1"), "-Register", "-Icon", path.join(dest,"antigravity.png")], {stdio:"pipe",windowsHide:true});
+  } else {
+    execFileSync("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", ["-f", path.join(dest, "Antigravity CLI.app")], {stdio:"pipe"});
+  }
+  if (JSON.stringify(hooks) !== before) replace(hooksFile, previousHooks, JSON.stringify(hooks, null, 2) + "\n");
   const current = settings.statusLine;
   if (current?.command !== command || current?.enabled !== true || current?.type !== "command") {
     settings.statusLine = { ...(current && typeof current === "object" && !Array.isArray(current) ? current : {}), type: "command", enabled: true, command };
     replace(settingsFile, original, JSON.stringify(settings, null, 2) + "\n");
   }
   if (!win) registerShell(root, path.join(dest, "agy-terminal"), home);
+  const active = path.join(root, "active-renderer");
+  replace(active, read(active), core + "\n");
   console.log("agy-footer " + version + " 已就绪。新开终端，运行 agy。");
 }

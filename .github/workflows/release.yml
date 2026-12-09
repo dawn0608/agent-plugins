@@ -78,6 +78,13 @@ jobs:
             if (!(Test-Path -LiteralPath $entry)) { throw 'Installed command is missing.' }
             $sample = '{"context_window":{"context_window_size":100,"used_percentage":37}}'
             if (($sample | & $entry) -notmatch '37%') { throw 'Installed callback failed.' }
+            $hooksPath = Join-Path $env:USERPROFILE '.gemini/config/hooks.json'
+            $hooks = (Get-Content -Raw -LiteralPath $hooksPath | ConvertFrom-Json).'agy-footer-notifications'
+            if ($hooks.Stop.Count -ne 1 -or $hooks.PreToolUse[0].matcher -ne 'ask_question') { throw 'Notification hooks are missing or duplicated.' }
+            $core = Join-Path (Split-Path $entry) 'agy-render.exe'
+            $ask = '{"hookEventName":"PreToolUse","toolCall":{"name":"ask_question"},"lastUserInput":"sample"}'
+            $notice = $ask | & $core --preview-notice | ConvertFrom-Json
+            if ($notice.title -ne 'sample' -or !$notice.body) { throw 'Notification callback failed.' }
             if ($attempt -eq 1) { $first = $entry }
             elseif ($first -ne $entry) { throw 'Update did not reuse the current version.' }
           }

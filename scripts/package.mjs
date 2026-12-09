@@ -13,11 +13,26 @@ const run = (cmd, args) => execFileSync(cmd, args, { stdio: "inherit" });
 const arch = process.arch, executable = win ? "agy-render.exe" : "agy-render";
 const target = "bun-" + (win ? "windows" : "darwin") + "-" + (arch === "x64" ? "x64-baseline" : arch);
 try {
-  run(process.execPath, ["build", "--compile", "--target=" + target, "--outfile", path.join(pkg, executable), "statusline.mjs"]);
+  run(process.execPath, ["build", "--compile", "--target=" + target, "--outfile", path.join(pkg, executable), "entry.mjs"]);
   if (win) {
+    fs.copyFileSync("windows/notify.ps1", path.join(pkg, "notify.ps1"));
+    fs.copyFileSync("assets/antigravity.png", path.join(pkg, "antigravity.png"));
     const csc = path.join(process.env.SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
     run(csc, ["/nologo", "/codepage:65001", "/optimize+", "/reference:System.Management.dll", "/out:" + path.join(pkg, "StatusHost.exe"), path.resolve("windows", "StatusHost.cs")]);
   } else {
+    const app = path.join(pkg, "Antigravity CLI.app"), contents = path.join(app, "Contents");
+    fs.mkdirSync(path.join(contents, "MacOS"), {recursive:true});
+    fs.mkdirSync(path.join(contents, "Resources"), {recursive:true});
+    fs.copyFileSync("macos/Notify.plist", path.join(contents,"Info.plist"));
+    const iconset = path.join(pkg, "Antigravity.iconset");
+    fs.mkdirSync(iconset);
+    for (const size of [16,32,128,256]) {
+      run("sips", ["-z", String(size), String(size), "assets/antigravity.png", "--out", path.join(iconset, "icon_" + size + "x" + size + ".png")]);
+    }
+    run("iconutil", ["-c","icns",iconset,"-o",path.join(contents,"Resources","Antigravity.icns")]);
+    fs.rmSync(iconset,{recursive:true});
+    run("clang", ["-fobjc-arc","-fblocks","-mmacosx-version-min=13.0","-framework","Foundation","-framework","UserNotifications","macos/Notice.m","-o",path.join(contents,"MacOS","Notify")]);
+    run("codesign", ["--force","--sign","-","--timestamp=none",app]);
     run("/bin/bash", ["scripts/build-macos.sh", path.join(pkg, "copy-notice")]);
     for (const name of ["agy-terminal", "footer.tmux.conf"]) fs.copyFileSync(path.join("macos", name), path.join(pkg, name));
   }

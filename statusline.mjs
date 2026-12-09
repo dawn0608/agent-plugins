@@ -5,7 +5,6 @@
  *   Left:  <permission/cycle mode> ‧ 5h <XX%> ‧ 7d <XX%>
  *   Right: <dir> ‧ <model> ‧ <effort> ‧ <8-cell context bar> <XX%>
  */
-import { install } from "./install-config.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -342,19 +341,19 @@ function renew(command, flags) {
   writeChanged(cache + ".renewed", [key, view.line, view.due, view.tmux].join("\n"));
 }
 
-let input;
-try {
-  if (process.argv[2] === "--install") {
-    install(process.argv[3]);
-  } else if (process.argv[2] === "--refresh-expired") {
-    if (scheduled) renew(process.argv[3], process.argv.slice(4));
-  } else {
-    input = JSON.parse(fs.readFileSync(0, "utf8").trim() || "{}");
-    process.stdout.write(terminalFooter(input || {}));
+export function runFooter() {
+  let input;
+  try {
+    if (process.argv[2] === "--refresh-expired") {
+      if (scheduled) renew(process.argv[3], process.argv.slice(4));
+    } else {
+      input = JSON.parse(fs.readFileSync(0, "utf8").trim() || "{}");
+      process.stdout.write(terminalFooter(input || {}));
+    }
+  } catch {
+    if (input) process.stdout.write(safeLine(formatStatus(input)));
+    else if (process.argv[2] === undefined) { console.error("Invalid status line input."); process.exitCode = 1; }
   }
-} catch (error) {
-  if (process.argv[2] === "--install") { console.error(error.message); process.exitCode = 1; }
-  // A missing private cache must not blank the native status line.
-  if (input) process.stdout.write(safeLine(formatStatus(input)));
-  else if (process.argv[2] === undefined) { console.error("Invalid status line input."); process.exitCode = 1; }
 }
+
+if (import.meta.main) runFooter();
