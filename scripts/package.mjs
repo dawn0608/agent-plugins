@@ -19,7 +19,7 @@ try {
     run(csc, ["/nologo", "/codepage:65001", "/optimize+", "/reference:System.Management.dll", "/out:" + path.join(pkg, "StatusHost.exe"), path.resolve("windows", "StatusHost.cs")]);
   } else {
     const prefix = execFileSync("brew", ["--prefix", "libvterm"], { encoding: "utf8" }).trim();
-    run("clang++", ["-std=c++17", "-O2", "-I" + path.join(prefix, "include"), "macos/copy-notice.cpp",
+    run("clang++", ["-std=c++17", "-mmacosx-version-min=13.0", "-O2", "-I" + path.join(prefix, "include"), "macos/copy-notice.cpp",
       path.join(prefix, "lib/libvterm.a"), "-o", path.join(pkg, "copy-notice")]);
     for (const name of ["agy-terminal", "footer.tmux.conf"]) fs.copyFileSync(path.join("macos", name), path.join(pkg, name));
   }

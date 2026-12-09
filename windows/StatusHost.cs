@@ -72,8 +72,10 @@ internal static class StatusHost {
         else info.EnvironmentVariables.Remove("AGY_WINDOWS_FOOTER_FILE");
         using (var child=Process.Start(info)) {
             byte[] bytes=Utf8.GetBytes(input);
-            child.StandardInput.BaseStream.Write(bytes,0,bytes.Length);child.StandardInput.Close();
-            string result=child.StandardOutput.ReadToEnd();child.WaitForExit();return result;
+            using (var pipe=child.StandardInput.BaseStream) {pipe.Write(bytes,0,bytes.Length);}
+            string result=child.StandardOutput.ReadToEnd();child.WaitForExit();
+            if (child.ExitCode!=0) throw new IOException("renderer exit " + child.ExitCode);
+            return result;
         }
     }
     static void Signal(Process owner,string file) {

@@ -31,8 +31,10 @@ try {
   const exe = win ? path.join(path.dirname(status), "agy-render.exe") : status;
   const sample = { model: { display_name: "Gemini (High)" }, terminal_width: 100, context_window: { context_window_size: 100, used_percentage: 72 },
     quota: { "gemini-5h": { remaining_fraction: 0.81 }, "gemini-weekly": { remaining_fraction: 0.92 } } };
+  const expected = /5h 81%.*7d 92%.*▬+ 72%/;
+  assert.match(run(exe, [], JSON.stringify(sample)).replace(/\x1b\[[0-9;]*m/g, ""), expected, "standalone renderer");
   const render = obj => run(status, [], JSON.stringify(obj)).replace(/\x1b\[[0-9;]*m/g, "");
-  assert.match(render(sample), /5h 81%.*7d 92%.*▬+ 72%/);
+  assert.match(render(sample), expected, "native status callback");
   assert.doesNotMatch(render({ ...sample, context_window: { context_window_size: 1048576, current_usage: null, used_percentage: 0 } }), /▬/);
   const cache = path.join(home, "footer");
   const overlayEnv = win ? { AGY_WINDOWS_FOOTER_FILE: cache } : { AGY_FOOTER_PTY: "1", AGY_FOOTER_REFRESH: "1", AGY_FOOTER_FILE: cache };
