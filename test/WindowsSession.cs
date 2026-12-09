@@ -9,6 +9,10 @@ using System.Threading;
 
 class WindowsSession {
     static int Main(string[] args) {
+        try { return Run(args); }
+        catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+    }
+    static int Run(string[] args) {
         string here = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
         string requests = Path.Combine(here, "requests");
         if (Array.IndexOf(args, "usage") >= 0) {
@@ -28,11 +32,14 @@ class WindowsSession {
             info.RedirectStandardOutput = true;
             info.StandardOutputEncoding = Encoding.UTF8;
             using (var host = Process.Start(info)) {
+                Console.Error.WriteLine("fixture started callback");
                 host.StandardInput.Write(data);
                 host.StandardInput.Close();
                 if (!host.WaitForExit(8000)) { host.Kill(); throw new Exception("callback timed out"); }
+                Console.Error.WriteLine("fixture callback exited");
                 if (!host.StandardOutput.ReadToEnd().EndsWith("\u2800")) throw new Exception("missing owner marker");
             }
+            Console.Error.WriteLine("fixture awaiting scheduled lookup");
             DateTime deadline = DateTime.UtcNow.AddSeconds(20);
             while (DateTime.UtcNow < deadline) {
                 if (File.Exists(cache + ".renewed")) {

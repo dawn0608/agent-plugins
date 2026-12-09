@@ -13,7 +13,7 @@ const env = { ...process.env, HOME: home, USERPROFILE: home, SHELL: "/bin/zsh", 
 if (win) for (const key of Object.keys(env)) if (key.toLowerCase() === "psmodulepath") delete env[key];
 function run(exe, args, input, extra = {}) {
   const r = spawnSync(exe, args, { encoding: "utf8", input, env: { ...env, ...extra }, timeout: 90000 });
-  assert.equal(r.status, 0, String(r.error || r.stderr || r.stdout));
+  assert.equal(r.status, 0, [r.error, r.stderr, r.stdout].filter(Boolean).join("\n"));
   return r.stdout;
 }
 const install = () => win

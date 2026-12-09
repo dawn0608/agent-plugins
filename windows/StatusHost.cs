@@ -44,6 +44,26 @@ internal static class StatusHost {
     [DllImport("shell32.dll",CharSet=CharSet.Unicode)] static extern IntPtr CommandLineToArgvW(string command,out int argc);
     [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct StartupInfo {
+        internal uint Size;
+        internal IntPtr Reserved, Desktop, Title;
+        internal uint X, Y, Width, Height, CharsX, CharsY, Fill, Flags;
+        internal ushort ShowWindow, ReservedBytes;
+        internal IntPtr ReservedData, Stdin, Stdout, Stderr;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessInfo {
+        internal IntPtr Process, Thread;
+        internal uint Pid, Tid;
+    }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool CreateProcessW(string application, StringBuilder command, IntPtr processSecurity,
+        IntPtr threadSecurity, bool inheritHandles, uint flags, IntPtr environment, string cwd,
+        ref StartupInfo startup, out ProcessInfo process);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+
     static Process Owner() {
         var entries = new Dictionary<uint,ProcessEntry>();
         using (var snap=CreateToolhelp32Snapshot(2,0)) {
@@ -82,10 +102,17 @@ internal static class StatusHost {
         string key=Key(owner);
         try {using (var wake=EventWaitHandle.OpenExisting("Local\\"+key+"-update")) {wake.Set();return;}}
         catch (WaitHandleCannotBeOpenedException) {}
-        var info=new ProcessStartInfo(Self,"--watch "+owner.Id+" "+owner.StartTime.ToUniversalTime().Ticks);
-        info.UseShellExecute=false;info.CreateNoWindow=true;
-        info.RedirectStandardInput=true;info.RedirectStandardOutput=true;info.RedirectStandardError=true;
-        using (var worker=Process.Start(info)) {worker.StandardInput.Close();}
+        // A watcher outlives the callback. Inheriting even one copy of its stdout
+        // pipe prevents agy from receiving EOF and completing its status redraw.
+        var startup=new StartupInfo();
+        startup.Size=(uint)Marshal.SizeOf(startup);
+        var args=new StringBuilder(Quote(Self)+" --watch "+owner.Id+" "+owner.StartTime.ToUniversalTime().Ticks);
+        ProcessInfo worker;
+        const uint CreateNoWindow=0x08000000;
+        if (CreateProcessW(Self,args,IntPtr.Zero,IntPtr.Zero,false,CreateNoWindow,IntPtr.Zero,null,ref startup,out worker)) {
+            CloseHandle(worker.Thread);
+            CloseHandle(worker.Process);
+        }
     }
     static string[] Lines(string f) {
         try {using (var st=new FileStream(f,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))

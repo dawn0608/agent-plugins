@@ -42,7 +42,7 @@ curl -fsSL https://github.com/dawn0608/agy-footer/releases/latest/download/insta
 
 两个平台共用 `statusline.mjs`。macOS 的终端启动器和 PTY 适配在 `macos/`，Windows 控制台适配在 `windows/`。
 
-构建需要 Bun 1.4.5。macOS 构建机还需要 Xcode Command Line Tools 与 Homebrew 的 `libvterm`；Windows x64 构建机使用系统的 .NET Framework C# 编译器。
+构建需要 Bun 1.4.5。macOS 构建机还需要 Xcode Command Line Tools，构建脚本会校验并编译固定版本的 libvterm；Windows x64 构建机使用系统的 .NET Framework C# 编译器。
 
 ```sh
 bun scripts/package.mjs v1.0.0
