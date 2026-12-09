@@ -8,6 +8,9 @@ const win = process.platform === "win32", dist = path.resolve(process.argv[2] ||
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy footer test-"));
 const base = path.join(home, ".gemini", "antigravity-cli"), settings = path.join(base, "settings.json");
 const env = { ...process.env, HOME: home, USERPROFILE: home, SHELL: "/bin/zsh", ZDOTDIR: home };
+// A child Windows PowerShell session must discover its own modules, even when
+// the runner's parent shell is PowerShell 7.
+if (win) for (const key of Object.keys(env)) if (key.toLowerCase() === "psmodulepath") delete env[key];
 function run(exe, args, input, extra = {}) {
   const r = spawnSync(exe, args, { encoding: "utf8", input, env: { ...env, ...extra }, timeout: 90000 });
   assert.equal(r.status, 0, String(r.error || r.stderr || r.stdout));
