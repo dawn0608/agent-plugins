@@ -81,8 +81,8 @@ export function selectCheckout(root, folder) {
     return;
   }
   const dir = fs.realpathSync(folder);
-  const top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], {encoding:"utf8"}).trim();
-  if (fs.realpathSync(top) !== dir || !["notifications.mjs","statusline.mjs"].every(f => fs.statSync(path.join(dir, f)).isFile())) {
+  const prefix = execFileSync("git", ["-C", dir, "rev-parse", "--show-prefix"], {encoding:"utf8"}).trim();
+  if (prefix !== "" || !["notifications.mjs","statusline.mjs"].every(f => fs.statSync(path.join(dir, f)).isFile())) {
     throw Error("请指定 agy-footer 的 Git 仓库根目录。");
   }
   replace(file, read(file), JSON.stringify(dir) + "\n");
