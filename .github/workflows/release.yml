@@ -4,12 +4,18 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      verify_latest_only:
+        description: Check the current public Windows installer without rebuilding packages
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || !inputs.verify_latest_only
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +59,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: gh release create "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "agy-footer $RELEASE_TAG" --generate-notes
   verify-public-windows:
+    if: always() && (needs.publish.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.verify_latest_only))
     needs: publish
     runs-on: windows-2025
     steps:
