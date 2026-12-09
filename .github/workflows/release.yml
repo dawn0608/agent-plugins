@@ -52,3 +52,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: gh release create "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "agy-footer $RELEASE_TAG" --generate-notes
+  verify-public-windows:
+    needs: publish
+    runs-on: windows-2025
+    steps:
+      - name: Install and update via the public README command
+        shell: powershell
+        run: |
+          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'public agy install'
+          $cfg = Join-Path $env:USERPROFILE '.gemini/antigravity-cli/settings.json'
+          $null = New-Item -Path (Split-Path $cfg) -ItemType Directory -Force
+          '{"existing":true,"statusLine":{"padding":0}}' | Set-Content -LiteralPath $cfg
+          foreach ($attempt in 1,2) {
+            & ([scriptblock]::Create((Invoke-RestMethod 'https://github.com/dawn0608/agy-footer/releases/latest/download/install.ps1')))
+            $settings = Get-Content -LiteralPath $cfg -Raw | ConvertFrom-Json
+            if (!$settings.existing -or $settings.statusLine.padding -ne 0) { throw 'Existing settings were lost.' }
+            $entry = $settings.statusLine.command.Trim('"')
+            if (!(Test-Path -LiteralPath $entry)) { throw 'Installed command is missing.' }
+            $sample = '{"context_window":{"context_window_size":100,"used_percentage":37}}'
+            if (($sample | & $entry) -notmatch '37%') { throw 'Installed callback failed.' }
+            if ($attempt -eq 1) { $first = $entry }
+            elseif ($first -ne $entry) { throw 'Update did not reuse the current version.' }
+          }
