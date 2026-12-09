@@ -42,7 +42,12 @@ try {
   assert.match(fs.readFileSync(cache + ".renewed", "utf8").replace(/\x1b\[[0-9;]*m/g, ""), /5h 99%.*7d 92%.*72%/);
   install();
   assert.equal(fs.readFileSync(settings, "utf8"), original);
-  if (!win) {
+  if (win) {
+    const fixture = path.join(home, "agy.exe");
+    const csc = path.join(process.env.SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+    run(csc, ["/nologo", "/codepage:65001", "/out:" + fixture, path.resolve("test", "WindowsSession.cs")]);
+    run(fixture, [status]);
+  } else {
     assert.equal(fs.readFileSync(path.join(home, ".zshrc"), "utf8").match(/# agy-footer/g)?.length, 1);
     assert.ok(fs.statSync(path.join(path.dirname(status), "agy-terminal")).mode & 0o111);
     fs.writeFileSync(path.join(home, "agy"), '#!/bin/sh\nprintf "%s" "$1"\n', { mode: 0o755 });

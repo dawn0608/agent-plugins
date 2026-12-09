@@ -16,7 +16,7 @@ try {
   run(process.execPath, ["build", "--compile", "--target=" + target, "--outfile", path.join(pkg, executable), "statusline.mjs"]);
   if (win) {
     const csc = path.join(process.env.SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
-    run(csc, ["/nologo", "/codepage:65001", "/optimize+", "/reference:System.Management.dll", "/out:" + path.join(pkg, "StatusHost.exe"), "windows/StatusHost.cs"]);
+    run(csc, ["/nologo", "/codepage:65001", "/optimize+", "/reference:System.Management.dll", "/out:" + path.join(pkg, "StatusHost.exe"), path.resolve("windows", "StatusHost.cs")]);
   } else {
     const prefix = execFileSync("brew", ["--prefix", "libvterm"], { encoding: "utf8" }).trim();
     run("clang++", ["-std=c++17", "-O2", "-I" + path.join(prefix, "include"), "macos/copy-notice.cpp",
