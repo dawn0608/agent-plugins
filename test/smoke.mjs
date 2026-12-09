@@ -24,7 +24,7 @@ try {
   fs.writeFileSync(settings, JSON.stringify({ example: ["preserve"], statusLine: { padding: 0, enabled: false } }));
   const hookFile = path.join(home, ".gemini", "config", "hooks.json");
   fs.mkdirSync(path.dirname(hookFile), {recursive:true});
-  const old = {type:"command", command:'python3 -B "' + path.join(home, ".gemini/config/hooks/notify-agy.py") + '"'};
+  const old = {type:"command", command:(win ? '"C:\\Program Files\\Python\\python.exe" -X utf8 "' : 'python3 -B "') + path.join(home, ".gemini/config/hooks/notify-agy.py") + '"'};
   const other = {type:"command", command:"company-audit"};
   fs.writeFileSync(hookFile, JSON.stringify({custom:{Stop:[other,old],PreToolUse:[{matcher:"ask_question",hooks:[old,other]}]}}));
   install();

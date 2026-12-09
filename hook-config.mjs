@@ -11,7 +11,7 @@ function owned(entry, home, win) {
   const cmd = normalize(entry.command.trim()), prefix = normalize(home);
   // Match whole invocations only. A compound shell command may contain user logic.
   const legacy = prefix + "/.gemini/config/hooks/notify-agy.py";
-  const split = cmd.match(/^(?:"([^"]+)"|'([^']+)'|([^\s]+))\s+(?:(?:-b|-B|-3|-3\.\d+)\s+)*(?:"([^"]+)"|'([^']+)'|([^\s]+))$/);
+  const split = cmd.match(/^(?:"([^"]+)"|'([^']+)'|([^\s]+))\s+(?:(?:-b|-B|-3|-3\.\d+|-[xX]\s+utf8)\s+)*(?:"([^"]+)"|'([^']+)'|([^\s]+))$/);
   if (split && /^(?:py|pythonw?(?:3(?:\.\d+)?)?)(?:\.exe)?$/i.test(path.posix.basename(split[1] || split[2] || split[3]))) {
     const file = split[4] || split[5] || split[6];
     if ([legacy, ...["~", ...(win ? ["%userprofile%", "$env:userprofile"] : ["$HOME"])].map(k => k + "/.gemini/config/hooks/notify-agy.py")].includes(file)) return true;
