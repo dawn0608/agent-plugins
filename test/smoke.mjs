@@ -41,6 +41,7 @@ try {
   const ask = {hookEventName:"PreToolUse",toolCall:{name:"ask_question",args:{questions:[{},{}]}},lastUserInput:"合成测试 <&>"};
   const preview = event => JSON.parse(run(exe,["--preview-notice"],JSON.stringify(event)));
   assert.deepEqual(preview(ask),{title:"合成测试 <&>",body:"请回答 2 个问题以继续。"});
+  assert.equal(JSON.parse(run(exe,["--preview-notice"],"\uFEFF"+JSON.stringify(ask)+"\r\n")).title,ask.lastUserInput);
   assert.deepEqual(JSON.parse(run(exe,["--notify"],JSON.stringify(ask),{AGY_SUPPRESS_NOTIFICATIONS:"1"})),{decision:"allow"});
   assert.equal(preview({...ask,rootConversationId:"parent",conversationId:"child"}),null);
   const trace = path.join(home,"fixture.jsonl");

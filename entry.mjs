@@ -26,7 +26,7 @@ if (action === "--install" || action === "--link" || action === "--unlink") {
   let event = {};
   let notice = null;
   try {
-    event = JSON.parse(fs.readFileSync(0, "utf8"));
+    event = JSON.parse(fs.readFileSync(0, "utf8").trim());
     if (process.env.AGY_SUPPRESS_NOTIFICATIONS !== "1" && process.env.KIMI_AUTO_SUPPRESS_NOTIFICATIONS !== "1") {
       const repo = checkout();
       const api = repo ? await source(repo, "notifications.mjs") : { notification, deliver };
