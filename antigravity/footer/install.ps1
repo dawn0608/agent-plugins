@@ -4,7 +4,7 @@ param([string]$Offline)
     $version = '@TAG@'
     if (-not [Environment]::Is64BitOperatingSystem) { throw '64-bit Windows is required.' }
     $asset = 'agy-footer-windows-x64.zip'
-    $base = "https://github.com/dawn0608/agy-footer/releases/download/$version"
+    $base = "https://github.com/dawn0608/agent-plugins/releases/download/antigravity-footer-$version"
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('agy-footer-' + [guid]::NewGuid())
     $null = New-Item -Path $tmp -ItemType Directory
     try {

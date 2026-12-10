@@ -14,7 +14,7 @@ Search for `@dawn0608/dsh-mcp-manager` on the Desktop Plugins page, or run this 
 dsh plugin --profile <profile> add @dawn0608/dsh-mcp-manager
 ```
 
-You can also download the `.tgz` from [GitHub Releases](https://github.com/dawn0608/dsh-plugins/releases?q=mcp-manager) and install it with `dsh plugin --profile <profile> add /path/to/package.tgz`. Fully quit Harness Desktop before using the CLI to manage its profile.
+You can also download the `.tgz` from [GitHub Releases](https://github.com/dawn0608/agent-plugins/releases?q=mcp-manager) and install it with `dsh plugin --profile <profile> add /path/to/package.tgz`. Fully quit Harness Desktop before using the CLI to manage its profile.
 
 To install from source, run `npm ci` and `npm run build` from the repository root, then select `plugins/mcp-manager` in the local plugin picker. Open **Settings → MCP Management** after installation and restart Harness if prompted.
 

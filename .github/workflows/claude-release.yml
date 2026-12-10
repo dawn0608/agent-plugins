@@ -1,0 +1,62 @@
+name: Claude notify release
+on:
+  push:
+    tags: ['claude-notify-v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            asset: macos-arm64
+          - os: macos-15-intel
+            asset: macos-x64
+          - os: windows-2025
+            asset: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: bun test
+        working-directory: claude/plugins/notify
+      - shell: bash
+        working-directory: claude/plugins/notify
+        run: |
+          version="${GITHUB_REF_NAME#claude-notify-}"
+          test "$version" = "v$(node -p "require('./.claude-plugin/plugin.json').version")"
+          bun scripts/package.mjs "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: claude/plugins/notify/dist/
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sed "s/local ref=main /local ref=$GITHUB_REF_NAME /" claude/install.sh > dist/install.sh
+          sed "s/Ref = 'main'/Ref = '$GITHUB_REF_NAME'/" claude/install.ps1 > dist/install.ps1
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest=false --generate-notes
+          gh release view claude-notify-stable || gh release create claude-notify-stable --target "$GITHUB_SHA" --prerelease --latest=false --title "Claude notify stable installers" --notes "Current stable installers."
+          gh release upload claude-notify-stable dist/install.sh dist/install.ps1 --clobber

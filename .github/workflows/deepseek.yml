@@ -1,0 +1,34 @@
+name: deepseek CI
+
+on:
+  push:
+    branches: [main]
+    paths: ['deepseek/**', '.github/workflows/deepseek.yml']
+  pull_request:
+    paths: ['deepseek/**', '.github/workflows/deepseek.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: deepseek
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: deepseek/package-lock.json
+      - name: Install tooling
+        run: npm ci
+      - name: Verify plugins, tooling and template
+        run: npm run verify

@@ -1,6 +1,6 @@
 {
   "name": "@dawn0608/dsh-skill-manager",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "type": "module",
   "main": "./lib/index.js",
   "description": "Search and preview global skills, render Markdown and open source repositories.",
@@ -55,12 +55,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dawn0608/dsh-plugins.git",
-    "directory": "plugins/skill-manager"
+    "url": "git+https://github.com/dawn0608/agent-plugins.git",
+    "directory": "deepseek/plugins/skill-manager"
   },
-  "homepage": "https://github.com/dawn0608/dsh-plugins/tree/main/plugins/skill-manager",
+  "homepage": "https://github.com/dawn0608/agent-plugins/tree/main/deepseek/plugins/skill-manager",
   "bugs": {
-    "url": "https://github.com/dawn0608/dsh-plugins/issues"
+    "url": "https://github.com/dawn0608/agent-plugins/issues"
   },
   "keywords": [
     "deepseek",

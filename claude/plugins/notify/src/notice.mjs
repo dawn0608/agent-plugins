@@ -1,0 +1,242 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createInterface } from "node:readline";
+
+export function plain(value) {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/!?\[([^\]\n]+)\]\((?:<[^>]*>|[^)\n]+)\)/g, "$1")
+    .replace(/^[ \t]*(?:\x60{3}|~~~)[^\n]*$/gm, "")
+    .replace(/^ {0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+)/gm, "")
+    .replace(/\*\*(\S(?:.*?\S)?)\*\*/g, "$1")
+    .replace(/(?<![\w\x60])__(\S(?:.*?\S)?)__(?![\w\x60])/g, "$1")
+    .replace(/(\x60+)(.+?)\1/g, "$2")
+    .replace(
+      /\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{12,}/g,
+      "[已隐藏]",
+    )
+    .replace(/\b(Bearer)\s+[\w.+/=-]{12,}/gi, "$1 [已隐藏]")
+    .replace(
+      /([?&](?:access_token|api[_-]?key|token|signature|x-amz-signature)=)[^&#\s]+/gi,
+      "$1[已隐藏]",
+    )
+    .replace(
+      /(["']?(?:x-api-key|api[_-]?key|access_token|client_secret)["']?\s*[:=]\s*["']?)[^"'\s&,;}。；，！？]+/gi,
+      "$1[已隐藏]",
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function excerpt(s, limit) {
+  const points = Array.from(s);
+  return points.length > limit
+    ? points
+        .slice(0, limit - 1)
+        .join("")
+        .trimEnd() + "…"
+    : s;
+}
+async function transcript(event) {
+  const state = {
+    custom: "",
+    automatic: "",
+    prompt: "",
+    interrupted: false,
+    unfinished: false,
+  };
+  const file = event.transcript_path;
+  if (
+    !event.session_id ||
+    typeof file !== "string" ||
+    path.basename(file) !== event.session_id + ".jsonl"
+  )
+    return state;
+  try {
+    const stream = fs.createReadStream(file, { encoding: "utf8" });
+    for await (const line of createInterface({
+      input: stream,
+      crlfDelay: Infinity,
+    })) {
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (
+        !row ||
+        row.isSidechain ||
+        (row.sessionId && row.sessionId !== event.session_id)
+      )
+        continue;
+      const content = row.message?.content;
+      if (row.type === "custom-title") state.custom = plain(row.customTitle);
+      if (row.type === "ai-title") state.automatic = plain(row.aiTitle);
+      if (
+        row.type === "user" &&
+        !row.isMeta &&
+        !row.isCompactSummary &&
+        !("toolUseResult" in row)
+      ) {
+        if (
+          Array.isArray(content) &&
+          content.some((p) => p?.type === "tool_result")
+        )
+          continue;
+        const value =
+          typeof content === "string"
+            ? content
+            : Array.isArray(content)
+              ? content
+                  .filter((p) => p?.type === "text")
+                  .map((p) => p.text)
+                  .join(" ")
+              : "";
+        const prompt = value
+          .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
+          .trim();
+        state.interrupted = prompt.startsWith("[Request interrupted");
+        if (!state.interrupted && !prompt.startsWith("<") && !state.prompt)
+          state.prompt = plain(prompt);
+      }
+      if (row.type === "assistant" && Array.isArray(content))
+        for (const part of content) {
+          if (part?.type === "tool_use" && part.name === "TodoWrite")
+            state.unfinished =
+              Array.isArray(part.input?.todos) &&
+              part.input.todos.some((t) => t?.status !== "completed");
+        }
+    }
+  } catch (e) {
+    if (!["ENOENT", "EACCES", "EISDIR"].includes(e.code)) throw e;
+  }
+  return state;
+}
+const errors = {
+  rate_limit: "API 请求受到限流。",
+  authentication_failed: "API 身份验证失败。",
+  oauth_org_not_allowed: "当前组织不允许此 OAuth 登录。",
+  account_on_hold: "API 账户已暂停。",
+  billing_error: "API 账户计费出错。",
+  invalid_request: "API 请求参数无效。",
+  model_not_found: "找不到请求的模型。",
+  server_error: "API 服务端出错。",
+  max_output_tokens: "已达到最大输出 token 数。",
+  cloud_credential_error: "云服务凭据出错。",
+  unknown: "API 请求失败，服务端未提供原因。",
+};
+function errorText(value) {
+  let text =
+    typeof value === "string"
+      ? value.trim().replace(/^API Error\s*:\s*/i, "")
+      : "";
+  const start = text.indexOf("{");
+  if (start >= 0)
+    try {
+      const json = JSON.parse(text.slice(start)),
+        reason = json.error?.message ?? json.message ?? json.error;
+      if (typeof reason === "string")
+        text = [text.slice(0, start).replace(/[\s:·-]+$/, ""), reason]
+          .filter(Boolean)
+          .join(" · ");
+    } catch {}
+  const known = {
+    "too many requests": "请求频率超限",
+    "rate limit reached": "请求频率超限",
+    unauthorized: "身份验证失败",
+    "internal server error": "服务端内部错误",
+    "service unavailable": "服务暂时不可用",
+    "bad gateway": "网关错误",
+  };
+  const match = plain(text).match(
+    /^(?:(?:HTTP\s+)?([45]\d\d)\s*[:·-]?\s*)?(.+?)\.?$/i,
+  );
+  return match && known[match[2].toLowerCase()]
+    ? (match[1] ? "HTTP " + match[1] + " · " : "") +
+        known[match[2].toLowerCase()]
+    : plain(text);
+}
+export async function notice(event, env = process.env) {
+  if (
+    !event ||
+    event.agent_id ||
+    env.CLAUDE_SUPPRESS_NOTIFICATIONS === "1" ||
+    env.KIMI_AUTO_SUPPRESS_NOTIFICATIONS === "1"
+  )
+    return null;
+  const name = event.hook_event_name;
+  let title, body;
+  if (name === "Notification") {
+    const kind = event.notification_type;
+    const message = plain(event.message);
+    if (kind === "permission_prompt") {
+      if (
+        message !== "Claude Code needs your approval for the plan" &&
+        !/^Claude(?: Code)? needs your permission to use ExitPlanMode(?:\s*[:：].*)?$/i.test(
+          message,
+        )
+      )
+        return null;
+      title = "计划审批";
+      body = "需要批准。";
+    } else if (
+      ["elicitation_dialog", "elicitation_url_dialog"].includes(kind)
+    ) {
+      const url = kind === "elicitation_url_dialog";
+      title = url ? "MCP 确认" : "MCP 表单";
+      body =
+        message &&
+        ![
+          "Claude Code needs your input",
+          "An MCP server needs your input",
+        ].includes(message)
+          ? message
+          : url
+            ? "请打开终端给出的链接，在浏览器中确认。"
+            : "请填写 MCP 服务请求的表单。";
+    } else return null;
+  } else {
+    if (
+      !["Stop", "StopFailure", "PreToolUse"].includes(name) ||
+      (name === "PreToolUse" && event.tool_name !== "AskUserQuestion")
+    )
+      return null;
+    const state = await transcript(event);
+    title =
+      state.custom ||
+      state.automatic ||
+      state.prompt ||
+      plain(path.basename(event.cwd || "")) ||
+      (name === "PreToolUse" ? "需要你的输入" : "会话回复");
+    if (name === "Stop") {
+      body = plain(event.last_assistant_message);
+      if (!body || state.interrupted || state.unfinished) return null;
+    } else if (name === "StopFailure") {
+      const details = errorText(event.error_details),
+        reply = errorText(event.last_assistant_message);
+      body =
+        details && reply
+          ? reply.toLowerCase().includes(details.toLowerCase())
+            ? reply
+            : details.toLowerCase().includes(reply.toLowerCase())
+              ? details
+              : details + " · " + reply
+          : details ||
+            reply ||
+            errors[event.error] ||
+            plain(event.error) ||
+            errors.unknown;
+    } else
+      body =
+        "请回答 " +
+        Math.max(
+          1,
+          Array.isArray(event.tool_input?.questions)
+            ? event.tool_input.questions.length
+            : 0,
+        ) +
+        " 个问题以继续。";
+  }
+  return { title: excerpt(title, 80), body: excerpt(body, 240) };
+}

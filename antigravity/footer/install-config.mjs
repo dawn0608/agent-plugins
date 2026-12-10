@@ -91,8 +91,8 @@ export function selectCheckout(root, folder) {
   }
   const dir = fs.realpathSync(folder);
   const prefix = execFileSync("git", ["-C", dir, "rev-parse", "--show-prefix"], {encoding:"utf8"}).trim();
-  if (prefix !== "" || !["notifications.mjs","statusline.mjs"].every(f => fs.statSync(path.join(dir, f)).isFile())) {
-    throw Error("请指定 agy-footer 的 Git 仓库根目录。");
+  if ((prefix !== "" && prefix !== "antigravity/footer/") || !["notifications.mjs","statusline.mjs"].every(f => fs.statSync(path.join(dir, f)).isFile())) {
+    throw Error("请指定状态栏源码目录 antigravity/footer。");
   }
   replace(file, read(file), JSON.stringify(dir) + "\n");
   console.log("已关联本机源码：" + dir);

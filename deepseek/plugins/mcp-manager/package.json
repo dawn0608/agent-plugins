@@ -1,6 +1,6 @@
 {
   "name": "@dawn0608/dsh-mcp-manager",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "main": "./lib/index.js",
   "description": "View STDIO and Streamable HTTP servers for the current profile and toggle editable entries from Settings.",
@@ -18,12 +18,12 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dawn0608/dsh-plugins.git",
-    "directory": "plugins/mcp-manager"
+    "url": "git+https://github.com/dawn0608/agent-plugins.git",
+    "directory": "deepseek/plugins/mcp-manager"
   },
-  "homepage": "https://github.com/dawn0608/dsh-plugins/tree/main/plugins/mcp-manager",
+  "homepage": "https://github.com/dawn0608/agent-plugins/tree/main/deepseek/plugins/mcp-manager",
   "bugs": {
-    "url": "https://github.com/dawn0608/dsh-plugins/issues"
+    "url": "https://github.com/dawn0608/agent-plugins/issues"
   },
   "engines": {
     "dsh": ">=0.2.2-rc.1 <0.3.0",

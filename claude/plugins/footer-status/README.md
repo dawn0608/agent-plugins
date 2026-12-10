@@ -17,22 +17,22 @@ project ‧ claude-sonnet-5-5 ‧ max ‧ ▬▬▬▬▬▬▬▬ 70%
 终端会话中：
 
 ```
-/plugin install footer-status --marketplace dawn0608/footer-status
+/plugin install footer-status --marketplace dawn0608/agent-plugins
 ```
 
 Shell 中：
 
 ```
-claude plugin install footer-status --marketplace dawn0608/footer-status
+claude plugin install footer-status --marketplace dawn0608/agent-plugins
 ```
 
-桌面端：点击输入框旁的 `+` → Plugins → Add marketplace，填入 `dawn0608/footer-status`，再 Add plugin。
+桌面端：点击输入框旁的 `+` → Plugins → Add marketplace，填入 `dawn0608/agent-plugins`，再 Add plugin。
 
 ## 更新
 
 ```
-claude plugin marketplace update dawn-mods
-claude plugin update footer-status@dawn-mods
+claude plugin marketplace update dawn-plugins
+claude plugin update footer-status@dawn-plugins
 ```
 
 也可以在 `/plugin` 界面里更新。更新后重载会话生效。

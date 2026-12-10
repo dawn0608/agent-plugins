@@ -1,0 +1,24 @@
+{
+  "name": "dawn-plugins",
+  "owner": {
+    "name": "Dawn"
+  },
+  "plugins": [
+    {
+      "name": "footer-status",
+      "source": "./claude/plugins/footer-status",
+      "description": "Claude Code 提示行右侧状态栏"
+    },
+    {
+      "name": "notify",
+      "source": "./claude/plugins/notify",
+      "description": "Claude Code 桌面通知"
+    },
+    {
+      "name": "document-skills",
+      "source": "./claude/plugins/document-skills",
+      "description": "Word、PDF、PowerPoint、Excel 技能"
+    }
+  ],
+  "description": "Claude Code 状态栏、桌面通知与文档技能"
+}

@@ -9,29 +9,29 @@ Antigravity CLI 的跨平台终端状态栏和桌面通知 hook，一次安装�
 **macOS**（Apple Silicon 或 Intel，在终端运行）
 
 ```sh
-curl -fsSL https://github.com/dawn0608/agy-footer/releases/latest/download/install.sh | /bin/bash
+curl -fsSL https://github.com/dawn0608/agent-plugins/releases/download/antigravity-footer-stable/install.sh | /bin/bash
 ```
 
 **Windows x64**（在 PowerShell 运行）
 
 ```powershell
-& ([scriptblock]::Create((Invoke-RestMethod 'https://github.com/dawn0608/agy-footer/releases/latest/download/install.ps1')))
+& ([scriptblock]::Create((Invoke-RestMethod 'https://github.com/dawn0608/agent-plugins/releases/download/antigravity-footer-stable/install.ps1')))
 ```
 
 安装完成后，新开终端运行 `agy`。再次运行安装命令会核验最新稳定版。已开启的会话可以继续使用原版本。
 
 ## 在 Mac 与 Windows 之间同步修改
 
-**给同事**：分享[仓库首页](https://github.com/dawn0608/agy-footer)。首次安装和更新稳定版都是上面对应平台的同一条命令。
+**给同事**：分享[仓库首页](https://github.com/dawn0608/agent-plugins)。首次安装和更新稳定版都是上面对应平台的同一条命令。
 
 **自己维护**：在两台电脑各安装一次稳定版，再各自关联一次源码目录。需要 Git，向仓库推送还需要写权限。已有该仓库的设备直接进入原目录，首次获取可运行：
 
 ```sh
-git clone https://github.com/dawn0608/agy-footer.git
-cd agy-footer
+git clone https://github.com/dawn0608/agent-plugins.git
+cd agent-plugins/antigravity/footer
 ```
 
-| 在仓库根目录执行 | macOS | Windows PowerShell |
+| 在 antigravity/footer 执行 | macOS | Windows PowerShell |
 | --- | --- | --- |
 | 关联这份源码 | `bash scripts/link.sh` | `powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\link.ps1` |
 | 切回安装的稳定版 | `bash scripts/link.sh --unlink` | `powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\link.ps1 -Unlink` |
@@ -66,7 +66,7 @@ macOS 使用通知中心，Windows 使用原生 Toast，两端均以 Antigravity
 
 ## 公司内网或离线安装
 
-在可访问 GitHub 的设备打开 [Releases](https://github.com/dawn0608/agy-footer/releases/latest)，从**同一个版本**下载对应平台的安装脚本、安装包和同名的 `.sha256` 文件。把三个文件放在同一目录。进入该目录后执行：
+在可访问 GitHub 的设备打开 [Releases](https://github.com/dawn0608/agent-plugins/releases/tag/antigravity-footer-stable)，从**同一个版本**下载对应平台的安装脚本、安装包和同名的 `.sha256` 文件。把三个文件放在同一目录。进入该目录后执行：
 
 | 平台 | 安装或更新命令 |
 | --- | --- |
@@ -86,6 +86,6 @@ bun scripts/package.mjs v1.0.0
 bun test/smoke.mjs
 ```
 
-维护者在目标提交创建并推送新的 `v主.次.补丁` 标签。GitHub Actions 会在 macOS ARM64、macOS Intel 和 Windows x64 分别构建，验证全新安装、重复安装、配置保留、渲染和额度刷新后发布 Release。日常分享使用仓库首页链接，终端安装命令始终指向最新稳定版。
+维护者在目标提交创建并推送新的 `antigravity-footer-v主.次.补丁` 标签。GitHub Actions 会在 macOS ARM64、macOS Intel 和 Windows x64 分别构建，验证全新安装、重复安装、配置保留、渲染和额度刷新后发布 Release。日常分享使用仓库首页链接，终端安装命令始终指向最新稳定版。
 
 代码采用 [MIT 许可证](LICENSE)。Antigravity 图标取自 Google Antigravity 官方应用，仅用于标识产生通知的应用；相关品牌与图标归原权利人所有。

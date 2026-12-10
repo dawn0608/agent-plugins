@@ -1,0 +1,62 @@
+name: claude CI
+on:
+  push:
+    branches: [main]
+    paths: ['claude/**', '.claude-plugin/**', 'scripts/sync-document-skills.mjs', '.github/workflows/claude.yml']
+  pull_request:
+    paths: ['claude/**', '.claude-plugin/**', 'scripts/sync-document-skills.mjs', '.github/workflows/claude.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '15 3 * * 1'
+permissions:
+  contents: read
+jobs:
+  upstream:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare upstream main with vendored revision
+        shell: bash
+        run: |
+          pinned=$(jq -r .commit claude/plugins/document-skills/.provenance.json)
+          latest=$(git ls-remote https://github.com/anthropics/skills.git refs/heads/main | cut -f1)
+          if [[ "$latest" != "$pinned" ]]; then echo "::warning::Anthropic Skills update available ($latest)"; fi
+  verify:
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            asset: macos-arm64
+          - os: macos-15-intel
+            asset: macos-x64
+          - os: windows-2025
+            asset: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install Claude CLI
+        shell: bash
+        run: npm install -g @anthropic-ai/claude-code@2.1.332
+      - run: claude plugin validate .
+      - run: claude plugin validate claude/plugins/notify
+      - run: claude plugin validate claude/plugins/document-skills
+      - run: bun test
+        working-directory: claude/plugins/notify
+      - run: node scripts/sync-document-skills.mjs --block claude --check
+      - run: bun scripts/package.mjs v0.1.0
+        working-directory: claude/plugins/notify
+      - name: Verify isolated installation and uninstall
+        run: node claude/test-install.mjs claude/plugins/notify/dist

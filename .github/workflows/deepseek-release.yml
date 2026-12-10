@@ -1,0 +1,35 @@
+name: DeepSeek package release
+on:
+  push:
+    tags: ['deepseek-cost-overview-v*','deepseek-mcp-manager-v*','deepseek-skill-manager-v*']
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci && npm run verify
+        working-directory: deepseek
+      - name: Attach the exact published npm tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          spec=${GITHUB_REF_NAME#deepseek-}
+          name=${spec%-v*}
+          version=${spec##*-v}
+          test "$version" = "$(jq -r .version deepseek/plugins/$name/package.json)"
+          pkg="@dawn0608/dsh-$name@$version"
+          archive=$(npm pack "$pkg" --ignore-scripts --silent)
+          expected=$(npm view "$pkg" dist.integrity)
+          actual="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
+          test "$expected" = "$actual"
+          sha256sum "$archive" > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" "$archive" SHA256SUMS.txt --verify-tag --latest=false --title "$pkg" --generate-notes

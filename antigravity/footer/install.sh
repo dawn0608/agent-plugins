@@ -6,7 +6,7 @@ main() {
     [[ $(uname -s) == Darwin ]] || { echo '需要 macOS。' >&2; return 1; }
     case $(uname -m) in arm64) machine=arm64 ;; x86_64) machine=x64 ;; *) echo '不支持的 Mac 架构。' >&2; return 1 ;; esac
     archive="agy-footer-macos-$machine.tar.gz"
-    base="https://github.com/dawn0608/agy-footer/releases/download/$version"
+    base="https://github.com/dawn0608/agent-plugins/releases/download/antigravity-footer-$version"
     tmp=$(mktemp -d)
     trap 'rm -rf -- "$tmp"' EXIT
     if [[ ${1:-} == --offline ]]; then

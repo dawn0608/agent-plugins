@@ -1,0 +1,26 @@
+param([switch]$Register, [switch]$Preview, [string]$Icon)
+$ErrorActionPreference = 'Stop'
+$app = 'ClaudeCode.DawnNotify'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+if ($Register) {
+    $key = "HKCU:\Software\Classes\AppUserModelId\$app"
+    $null = New-Item -Path $key -Force
+    $null = New-ItemProperty -Path $key -Name DisplayName -Value 'Claude Code' -PropertyType String -Force
+    $null = New-ItemProperty -Path $key -Name IconUri -Value $Icon -PropertyType String -Force
+    return
+}
+$reader = New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
+$notice = ConvertFrom-Json -InputObject $reader.ReadToEnd()
+$xml = New-Object Xml.XmlDocument
+$xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text/><text/><image placement="appLogoOverride"/></binding></visual></toast>')
+$labels = $xml.GetElementsByTagName('text')
+$labels[0].InnerText = [string]$notice.title
+$labels[1].InnerText = [string]$notice.body
+$xml.GetElementsByTagName('image')[0].SetAttribute('src', ([Uri]::new($Icon)).AbsoluteUri)
+if ($Preview) { [Console]::Write($xml.OuterXml); return }
+$null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
+$null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType=WindowsRuntime]
+$dom = [Windows.Data.Xml.Dom.XmlDocument]::new()
+$dom.LoadXml($xml.OuterXml)
+$toast = [Windows.UI.Notifications.ToastNotification]::new($dom)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show($toast)

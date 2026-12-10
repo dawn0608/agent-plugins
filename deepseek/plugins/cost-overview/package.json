@@ -1,6 +1,6 @@
 {
   "name": "@dawn0608/dsh-cost-overview",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "type": "module",
   "main": "./lib/index.js",
   "description": "Estimate the current session cost and view model costs and the DeepSeek API balance below the composer.",
@@ -20,12 +20,12 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dawn0608/dsh-plugins.git",
-    "directory": "plugins/cost-overview"
+    "url": "git+https://github.com/dawn0608/agent-plugins.git",
+    "directory": "deepseek/plugins/cost-overview"
   },
-  "homepage": "https://github.com/dawn0608/dsh-plugins/tree/main/plugins/cost-overview",
+  "homepage": "https://github.com/dawn0608/agent-plugins/tree/main/deepseek/plugins/cost-overview",
   "bugs": {
-    "url": "https://github.com/dawn0608/dsh-plugins/issues"
+    "url": "https://github.com/dawn0608/agent-plugins/issues"
   },
   "engines": {
     "dsh": ">=0.2.2-rc.1 <0.3.0",
