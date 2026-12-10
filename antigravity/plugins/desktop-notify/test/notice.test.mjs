@@ -99,7 +99,12 @@ describe("Antigravity desktop-notify", () => {
     if (process.platform !== "darwin" && process.platform !== "win32") return;
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-notify-setup-"));
     try {
-      run(process.execPath, [path.join(pluginRoot, "scripts", "setup.mjs"), "--data-dir", dataDir]);
+      run(process.execPath, [
+        path.join(pluginRoot, "scripts", "setup.mjs"),
+        "--no-register",
+        "--data-dir",
+        dataDir,
+      ]);
       if (process.platform === "darwin") {
         const app = path.join(dataDir, "Antigravity CLI.app");
         assert.ok(fs.existsSync(path.join(app, "Contents", "MacOS", "Notify")));
@@ -109,6 +114,7 @@ describe("Antigravity desktop-notify", () => {
         fs.writeFileSync(customWav, Buffer.alloc(44));
         run(process.execPath, [
           path.join(pluginRoot, "scripts", "setup.mjs"),
+          "--no-register",
           "--data-dir",
           dataDir,
           "--sound",
@@ -119,6 +125,7 @@ describe("Antigravity desktop-notify", () => {
 
         run(process.execPath, [
           path.join(pluginRoot, "scripts", "setup.mjs"),
+          "--no-register",
           "--data-dir",
           dataDir,
           "--default-sound",
@@ -148,6 +155,7 @@ describe("Antigravity desktop-notify", () => {
       run(process.execPath, [
         path.join(pluginRoot, "scripts", "setup.mjs"),
         "--uninstall",
+        "--no-register",
         "--data-dir",
         dataDir,
       ]);

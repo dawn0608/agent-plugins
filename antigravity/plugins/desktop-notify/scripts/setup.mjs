@@ -8,6 +8,7 @@ const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 const argv = process.argv.slice(2);
 const uninstall = argv.includes("--uninstall");
 const defaultSound = argv.includes("--default-sound");
+const noRegister = argv.includes("--no-register");
 const option = (flag) => {
   const idx = argv.indexOf(flag);
   if (idx < 0) return "";
@@ -47,7 +48,7 @@ const run = (bin, args) => execFileSync(bin, args, { stdio: "inherit", windowsHi
 if (uninstall) {
   fs.rmSync(path.join(dataDir, "Antigravity CLI.app"), { recursive: true, force: true });
   fs.rmSync(path.join(dataDir, "antigravity.png"), { force: true });
-  if (process.platform === "win32") {
+  if (process.platform === "win32" && !noRegister) {
     run("powershell.exe", [
       "-NoProfile",
       "-NonInteractive",
@@ -113,10 +114,12 @@ if (process.platform === "darwin") {
     run("codesign", ["--force", "--sign", "-", "--timestamp=none", stagedApp]);
     fs.rmSync(targetApp, { recursive: true, force: true });
     fs.renameSync(stagedApp, targetApp);
-    run(
-      "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
-      ["-f", targetApp],
-    );
+    if (!noRegister) {
+      run(
+        "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+        ["-f", targetApp],
+      );
+    }
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });
   }
@@ -129,17 +132,19 @@ if (process.platform === "darwin") {
   fs.mkdirSync(dataDir, { recursive: true });
   const icon = path.join(dataDir, "antigravity.png");
   fs.copyFileSync(path.join(pluginRoot, "assets", "antigravity.png"), icon);
-  run("powershell.exe", [
-    "-NoProfile",
-    "-NonInteractive",
-    "-ExecutionPolicy",
-    "RemoteSigned",
-    "-File",
-    path.join(pluginRoot, "windows", "notify.ps1"),
-    "-Register",
-    "-Icon",
-    icon,
-  ]);
+  if (!noRegister) {
+    run("powershell.exe", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "RemoteSigned",
+      "-File",
+      path.join(pluginRoot, "windows", "notify.ps1"),
+      "-Register",
+      "-Icon",
+      icon,
+    ]);
+  }
   console.log("Antigravity Windows 通知已注册：" + icon);
 } else {
   throw new Error("desktop-notify 仅支持 macOS 与 Windows。");

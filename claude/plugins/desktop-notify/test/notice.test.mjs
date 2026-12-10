@@ -118,7 +118,12 @@ describe("Claude desktop-notify", () => {
     if (process.platform !== "darwin" && process.platform !== "win32") return;
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-notify-setup-"));
     try {
-      run(process.execPath, [path.join(pluginRoot, "scripts", "setup.mjs"), "--data-dir", dataDir]);
+      run(process.execPath, [
+        path.join(pluginRoot, "scripts", "setup.mjs"),
+        "--no-register",
+        "--data-dir",
+        dataDir,
+      ]);
       if (process.platform === "darwin") {
         const app = path.join(dataDir, "Claude Code.app");
         assert.ok(fs.existsSync(path.join(app, "Contents", "MacOS", "Notify")));
@@ -128,6 +133,7 @@ describe("Claude desktop-notify", () => {
         fs.writeFileSync(customWav, Buffer.alloc(44));
         run(process.execPath, [
           path.join(pluginRoot, "scripts", "setup.mjs"),
+          "--no-register",
           "--data-dir",
           dataDir,
           "--sound",
@@ -138,6 +144,7 @@ describe("Claude desktop-notify", () => {
 
         run(process.execPath, [
           path.join(pluginRoot, "scripts", "setup.mjs"),
+          "--no-register",
           "--data-dir",
           dataDir,
           "--default-sound",
@@ -167,6 +174,7 @@ describe("Claude desktop-notify", () => {
       run(process.execPath, [
         path.join(pluginRoot, "scripts", "setup.mjs"),
         "--uninstall",
+        "--no-register",
         "--data-dir",
         dataDir,
       ]);
