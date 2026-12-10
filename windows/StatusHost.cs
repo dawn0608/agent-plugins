@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 internal static class StatusHost {
@@ -84,19 +85,54 @@ internal static class StatusHost {
         return "\"" + Regex.Replace(Regex.Replace(value, "(\\\\*)\"", "$1$1\\\""), "(\\\\+)$", "$1$1") + "\"";
     }
     static string Key(Process owner) {return "agy-footer-"+owner.Id+"-"+owner.StartTime.ToUniversalTime().Ticks;}
-    static string Render(string input,string file) {
-        var info=new ProcessStartInfo(Core);
-        info.UseShellExecute=false;info.CreateNoWindow=true;info.RedirectStandardInput=true;info.RedirectStandardOutput=true;
-        info.StandardOutputEncoding=Utf8;
-        if (file!=null) info.EnvironmentVariables["AGY_WINDOWS_FOOTER_FILE"]=file;
-        else info.EnvironmentVariables.Remove("AGY_WINDOWS_FOOTER_FILE");
-        using (var child=Process.Start(info)) {
+    // agy stops statusline callbacks after 5 seconds and records a failure, which
+    // surfaces as a TUI error. Keep every callback well inside that window: a
+    // hung stdin or a stalled renderer falls back to the last rendered line.
+    const int InputDeadline=1000,RenderDeadline=2000;
+    static string ReadInput() {
+        var buffer=new MemoryStream();var gate=new object();
+        var reader=new Thread(delegate() {
+            var chunk=new byte[8192];
+            try {
+                var stdin=Console.OpenStandardInput();int n;
+                while((n=stdin.Read(chunk,0,chunk.Length))>0){lock(gate){buffer.Write(chunk,0,n);}}
+            } catch(Exception) {}
+        });
+        reader.IsBackground=true;reader.Start();
+        reader.Join(InputDeadline);
+        string input;lock(gate){input=Utf8.GetString(buffer.ToArray());}
+        return input.Length>0 && input[0]=='\uFEFF' ? input.Substring(1) : input;
+    }
+    static string Cached(string file) {
+        if(file==null) return null;
+        try {
+            using(var st=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+            using(var r=new StreamReader(st,Utf8)) {
+                string[] lines=r.ReadToEnd().Split('\n');
+                return lines.Length>=2 && lines[1].Length>0 ? lines[1] : null;
+            }
+        } catch(Exception) {return null;}
+    }
+    static bool Render(string input,string file,out string result) {
+        result=null;Process child=null;
+        try {
+            var info=new ProcessStartInfo(Core);
+            info.UseShellExecute=false;info.CreateNoWindow=true;
+            info.RedirectStandardInput=true;info.RedirectStandardOutput=true;info.RedirectStandardError=true;
+            info.StandardOutputEncoding=Utf8;info.StandardErrorEncoding=Utf8;
+            if (file!=null) info.EnvironmentVariables["AGY_WINDOWS_FOOTER_FILE"]=file;
+            else info.EnvironmentVariables.Remove("AGY_WINDOWS_FOOTER_FILE");
+            child=Process.Start(info);
+            var output=Task.Run(()=>child.StandardOutput.ReadToEnd());
+            var error=Task.Run(()=>child.StandardError.ReadToEnd());
             byte[] bytes=Utf8.GetBytes(input);
-            using (var pipe=child.StandardInput.BaseStream) {pipe.Write(bytes,0,bytes.Length);}
-            string result=child.StandardOutput.ReadToEnd();child.WaitForExit();
-            if (child.ExitCode!=0) throw new IOException("renderer exit " + child.ExitCode);
-            return result;
-        }
+            Task.Run(delegate() {try{using(var pipe=child.StandardInput.BaseStream) pipe.Write(bytes,0,bytes.Length);}catch(Exception){}});
+            if(!child.WaitForExit(RenderDeadline)) return false;
+            try {Task.WaitAll(new Task[]{output,error},250);} catch(Exception) {}
+            if(child.ExitCode!=0 || output.Status!=TaskStatus.RanToCompletion) return false;
+            result=output.Result;return true;
+        } catch(Exception) {return false;}
+        finally {if(child!=null){try{if(!child.HasExited) child.Kill();}catch(Exception){}child.Dispose();}}
     }
     static void Signal(Process owner,string file) {
         string key=Key(owner);
@@ -208,13 +244,15 @@ internal static class StatusHost {
                     if(owner.StartTime.ToUniversalTime().Ticks==long.Parse(args[2])) Watch(owner);
                 }
             } else {
-                string input;using(var r=new StreamReader(Console.OpenStandardInput(),Utf8)) input=r.ReadToEnd();
+                string input=ReadInput();
                 Process owner=null;string file=null;
                 try {
                     owner=Owner();
                     if(owner!=null) {var dir=Path.Combine(Path.GetTempPath(),Key(owner));Directory.CreateDirectory(dir);file=Path.Combine(dir,"footer");}
                 } catch(Exception) {file=null;}
-                string result=Render(input,file);
+                string result;
+                if(!Render(input,file,out result)) result=Cached(file);
+                if(result==null) {if(owner!=null) owner.Dispose();return 1;}
                 if(file!=null && result.EndsWith("⠀")) {try {Signal(owner,file);}catch(Exception){}}
                 if(owner!=null) owner.Dispose();
                 byte[] bytes=Utf8.GetBytes(result);var stdout=Console.OpenStandardOutput();stdout.Write(bytes,0,bytes.Length);

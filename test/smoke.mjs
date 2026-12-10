@@ -33,6 +33,18 @@ function run(exe, args, input, extra = {}, options = {}) {
   assert.equal(r.status, 0, [r.error, r.stderr, r.stdout].filter(Boolean).join("\n"));
   return r.stdout;
 }
+// A watcher spawned by the last callback may still be exiting when the fixture
+// returns. Retry synchronously; bun does not always honor fs.rmSync retries.
+function removeTree(dir) {
+  const until = Date.now() + 15000;
+  for (;;) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); return; }
+    catch (error) {
+      if (Date.now() > until) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
 function runShell(command, input, extra = {}) {
   return win
     ? run("cmd.exe", ["/c", goEscapeArg(command)], input, extra, { windowsVerbatimArguments: true })
@@ -123,6 +135,20 @@ try {
     const csc = path.join(process.env.SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
     run(csc, ["/nologo", "/codepage:65001", "/out:" + fixture, path.resolve("test", "WindowsSession.cs")]);
     run(fixture, [status]);
+    // A hung or failing renderer must return the cached line instead of
+    // overrunning agy's 5-second statusline deadline.
+    const fallback = fs.mkdtempSync(path.join(os.tmpdir(), "agy-fallback-"));
+    try {
+      const pkg = path.join(fallback, "pkg"), fake = path.join(fallback, "fake");
+      fs.mkdirSync(pkg); fs.mkdirSync(fake);
+      fs.copyFileSync(status, path.join(pkg, "StatusHost.exe"));
+      fs.copyFileSync(exe, path.join(pkg, "agy-render.exe"));
+      const fakeSource = path.resolve("test", "FakeRenderer.cs");
+      run(csc, ["/nologo", "/codepage:65001", "/define:HANG", "/out:" + path.join(fake, "hang-render.exe"), fakeSource]);
+      run(csc, ["/nologo", "/codepage:65001", "/out:" + path.join(fake, "fail-render.exe"), fakeSource]);
+      run(csc, ["/nologo", "/codepage:65001", "/out:" + path.join(fallback, "agy.exe"), path.resolve("test", "StatusHostFallback.cs")]);
+      run(path.join(fallback, "agy.exe"), [path.join(pkg, "StatusHost.exe"), path.join(fake, "hang-render.exe"), path.join(fake, "fail-render.exe")]);
+    } finally { removeTree(fallback); }
     const plainHome = fs.mkdtempSync(path.join(os.tmpdir(), "agy-plain-"));
     try {
       const plainEnv = { HOME: plainHome, USERPROFILE: plainHome };
@@ -135,7 +161,8 @@ try {
         assert.ok(!plainCfg.statusLine.command.startsWith("cd /d "));
         assert.ok(!plainHooks["agy-footer-notifications"].Stop[0].command.startsWith("cd /d "));
       }
-      assert.match(runShell(plainCfg.statusLine.command, JSON.stringify(sample), plainEnv).replace(/\x1b\[[0-9;]*m/g, ""), expected);
+      const plainSample = { ...sample, quota: { "gemini-5h": { remaining_fraction: 0.81 }, "gemini-weekly": { remaining_fraction: 0.92 } } };
+      assert.match(runShell(plainCfg.statusLine.command, JSON.stringify(plainSample), plainEnv).replace(/\x1b\[[0-9;]*m/g, ""), expected);
       assert.deepEqual(JSON.parse(runShell(plainHooks["agy-footer-notifications"].PreToolUse[0].hooks[0].command, JSON.stringify(ask), { ...plainEnv, AGY_SUPPRESS_NOTIFICATIONS: "1" })), { decision: "allow" });
     } finally { fs.rmSync(plainHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
   } else {
@@ -146,4 +173,4 @@ try {
     assert.equal(run("/bin/zsh", ["-ic", "agy --version"], "", { PATH: home + ":" + env.PATH }), "--version");
   }
   console.log("PASS: release installer, preserve settings, native callback, fresh session, quota rollover, notification decisions and rendering, legacy migration, live source linking, repeat install");
-} finally { fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+} finally { removeTree(home); }
