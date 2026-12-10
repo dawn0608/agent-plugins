@@ -19,6 +19,7 @@ const FULL_RETRY_MAX_MS = 60000
 const FULL_RETRY_ATTEMPTS = 5
 const BALANCE_REFRESH_MS = 60000
 const BALANCE_TURN_COOLDOWN_MS = 10000
+const BALANCE_INITIAL_RETRY_MS = 3000
 const BALANCE_RETRY_MS = 30000
 const BALANCE_RETRY_MAX_MS = 300000
 
@@ -73,9 +74,11 @@ let balanceInFlight
 let balanceGeneration = 0
 let balanceNextAt = 0
 let balanceLastSuccessAt = 0
-let balanceRetryDelay = BALANCE_RETRY_MS
+let balanceRetryDelay = BALANCE_INITIAL_RETRY_MS
 let balanceTimer
 let balancePendingAfterTurn = false
+let balanceConfigUrl
+let balanceConfigToken
 
 async function readEffort($, settings, model = currentModel) {
   const env = normalizeEffort(await $.env.get('CLAUDE_CODE_EFFORT_LEVEL'))
@@ -125,9 +128,20 @@ function resetBalance({ keepValue = false } = {}) {
   balanceInFlight = undefined
   balanceGeneration += 1
   balanceNextAt = 0
-  balanceRetryDelay = BALANCE_RETRY_MS
+  balanceRetryDelay = currentBalance === undefined ? BALANCE_INITIAL_RETRY_MS : BALANCE_RETRY_MS
   balancePendingAfterTurn = false
   cancelBalanceTimer()
+}
+
+function sameBalanceConfig(config) {
+  const nextUrl = config?.url
+  const nextToken = config?.token
+  return nextUrl === balanceConfigUrl && nextToken === balanceConfigToken
+}
+
+function rememberBalanceConfig(config) {
+  balanceConfigUrl = config?.url
+  balanceConfigToken = config?.token
 }
 
 function scheduleBalanceRefresh($, delay) {
@@ -186,6 +200,7 @@ function requestBalanceRefresh($, { force = false, settings } = {}) {
   void (async () => {
     const config = await readDeepSeekConfig($, settings)
     if (generation !== balanceGeneration) return
+    rememberBalanceConfig(config)
     if (!config) {
       const hadBalance = currentBalance !== undefined
       currentBalance = undefined
@@ -542,8 +557,16 @@ export function register(on) {
         effortLoaded = false
       }
       resetFullReading()
-      resetBalance({ keepValue: true })
-      requestBalanceRefresh($, { force: true, settings })
+      const nextConfig = await readDeepSeekConfig($, settings)
+      if (!sameBalanceConfig(nextConfig)) {
+        rememberBalanceConfig(nextConfig)
+        resetBalance({ keepValue: Boolean(nextConfig) })
+        if (nextConfig) {
+          requestBalanceRefresh($, { force: true, settings })
+        } else {
+          balanceNextAt = Number.POSITIVE_INFINITY
+        }
+      }
       $.ui.invalidate('ui.render')
     }
     return settings

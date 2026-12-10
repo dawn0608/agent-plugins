@@ -264,3 +264,69 @@ test('balance reads DeepSeek config from settings.env and updates after turn.com
   expect(low?.props.color).toBe('red')
   await ui.unmount()
 })
+
+test('initial fetch failure retries quickly in 3s instead of waiting 30s', async ($, on) => {
+  let attempts = 0
+  mock.env(on, {
+    ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+    ANTHROPIC_AUTH_TOKEN: 'test-token',
+  })
+  on('http.fetch', () => {
+    attempts += 1
+    if (attempts === 1) throw new Error('transient network error')
+    return balanceResponse('88.00')
+  })
+
+  const clock = mock.clock(on)
+  const ui = await $.ui.mount(PROMPT_HINT)
+  await clock.settle()
+  expect(attempts).toBe(1)
+  expect(await ui.find({ type: 'Text', text: /¥/ })).toBe(undefined)
+
+  await clock.advance(3000)
+  await clock.settle()
+  expect(attempts).toBe(2)
+  expect(await ui.find({ type: 'Text', text: '¥88.00' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('switching away from DeepSeek clears balance and 401 backs off to 5 minutes', async ($, on) => {
+  let fetches = 0
+  let settingsValue: Record<string, unknown> = {
+    env: {
+      ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+      ANTHROPIC_AUTH_TOKEN: 'settings-token',
+    },
+  }
+  mock.env(on, {})
+  on('settings.read', () => ({ value: settingsValue }))
+  on('http.fetch', () => {
+    fetches += 1
+    if (fetches === 1) return balanceResponse('66.00')
+    return { value: { status: 401, ok: false, headers: {}, text: 'unauthorized' } }
+  })
+
+  const clock = mock.clock(on)
+  const ui = await $.ui.mount(PROMPT_HINT)
+  await clock.settle()
+  expect(fetches).toBe(1)
+  expect(await ui.find({ type: 'Text', text: '¥66.00' })).toBeDefined()
+
+  // Periodic refresh returns 401 -> keeps prior value and backs off for 5 minutes.
+  await clock.advance(60000)
+  await clock.settle()
+  expect(fetches).toBe(2)
+  expect(await ui.find({ type: 'Text', text: '¥66.00' })).toBeDefined()
+
+  await clock.advance(60000)
+  await clock.settle()
+  expect(fetches).toBe(2)
+
+  // After 5 minutes total backoff, switching away from DeepSeek clears display without fetching.
+  settingsValue = { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }
+  await clock.advance(240000)
+  await clock.settle()
+  expect(fetches).toBe(2)
+  expect(await ui.find({ type: 'Text', text: /¥66\.00/ })).toBe(undefined)
+  await ui.unmount()
+})
