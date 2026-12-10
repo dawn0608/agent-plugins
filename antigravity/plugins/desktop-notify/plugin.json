@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "desktop-notify",
   "displayName": "Desktop Notify",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Antigravity CLI 桌面通知插件，在回复完成、提问、计划审批或请求失败时推送本机系统通知。",
   "logo": "assets/antigravity.png",
   "author": {

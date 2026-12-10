@@ -7,14 +7,41 @@ import { fileURLToPath } from "node:url";
 const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const argv = process.argv.slice(2);
 const uninstall = argv.includes("--uninstall");
-const dataArgIdx = argv.indexOf("--data-dir");
+const defaultSound = argv.includes("--default-sound");
+const option = (flag) => {
+  const idx = argv.indexOf(flag);
+  if (idx < 0) return "";
+  const val = argv[idx + 1];
+  if (!val || val.startsWith("--")) throw new Error("缺少参数：" + flag);
+  return val;
+};
+
 const claudeDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
 const dataDir = path.resolve(
-  dataArgIdx >= 0 && argv[dataArgIdx + 1]
-    ? argv[dataArgIdx + 1]
-    : process.env.CLAUDE_PLUGIN_DATA ||
-        path.join(claudeDir, "plugins", "data", "desktop-notify-dawn-plugins"),
+  option("--data-dir") ||
+    process.env.CLAUDE_PLUGIN_DATA ||
+    path.join(claudeDir, "plugins", "data", "desktop-notify-dawn-plugins"),
 );
+const DEFAULT_LOCAL_SOUND = "/Applications/ChatGPT.app/Contents/Resources/codex-notification.wav";
+const SOUND_EXTS = new Set([".wav", ".caf", ".aiff"]);
+
+function resolveSoundFile() {
+  if (defaultSound) return null;
+  const explicit = option("--sound") || process.env.DESKTOP_NOTIFY_SOUND || "";
+  if (explicit) {
+    const resolved = path.resolve(explicit);
+    const ext = path.extname(resolved).toLowerCase();
+    if (!SOUND_EXTS.has(ext)) {
+      throw new Error("不支持的提示音格式（仅支持 .wav / .caf / .aiff）：" + resolved);
+    }
+    if (!fs.existsSync(resolved)) throw new Error("找不到提示音文件：" + resolved);
+    return { file: resolved, ext };
+  }
+  if (fs.existsSync(DEFAULT_LOCAL_SOUND)) {
+    return { file: DEFAULT_LOCAL_SOUND, ext: ".wav" };
+  }
+  return null;
+}
 
 const run = (bin, args) => execFileSync(bin, args, { stdio: "inherit", windowsHide: true });
 
@@ -39,6 +66,7 @@ if (uninstall) {
 }
 
 if (process.platform === "darwin") {
+  const sound = resolveSoundFile();
   fs.mkdirSync(dataDir, { recursive: true });
   const stage = fs.mkdtempSync(path.join(dataDir, ".setup-"));
   const stagedApp = path.join(stage, "Claude Code.app");
@@ -52,6 +80,9 @@ if (process.platform === "darwin") {
       path.join(pluginRoot, "assets", "Claude.icns"),
       path.join(contents, "Resources", "Claude.icns"),
     );
+    if (sound) {
+      fs.copyFileSync(sound.file, path.join(contents, "Resources", "Notify" + sound.ext));
+    }
     run("clang", [
       "-fobjc-arc",
       "-fblocks",
@@ -74,7 +105,11 @@ if (process.platform === "darwin") {
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });
   }
-  console.log("Claude Code macOS 通知助手已就绪：" + targetApp);
+  console.log(
+    "Claude Code macOS 通知助手已就绪：" +
+      targetApp +
+      (sound ? "（提示音：" + sound.file + "）" : "（系统默认提示音）"),
+  );
 } else if (process.platform === "win32") {
   fs.mkdirSync(dataDir, { recursive: true });
   const icon = path.join(dataDir, "Claude.png");

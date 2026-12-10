@@ -104,6 +104,27 @@ describe("Antigravity desktop-notify", () => {
         const app = path.join(dataDir, "Antigravity CLI.app");
         assert.ok(fs.existsSync(path.join(app, "Contents", "MacOS", "Notify")));
         run("codesign", ["--verify", "--strict", app]);
+
+        const customWav = path.join(dataDir, "sample.wav");
+        fs.writeFileSync(customWav, Buffer.alloc(44));
+        run(process.execPath, [
+          path.join(pluginRoot, "scripts", "setup.mjs"),
+          "--data-dir",
+          dataDir,
+          "--sound",
+          customWav,
+        ]);
+        assert.ok(fs.existsSync(path.join(app, "Contents", "Resources", "Notify.wav")));
+        run("codesign", ["--verify", "--strict", app]);
+
+        run(process.execPath, [
+          path.join(pluginRoot, "scripts", "setup.mjs"),
+          "--data-dir",
+          dataDir,
+          "--default-sound",
+        ]);
+        assert.ok(!fs.existsSync(path.join(app, "Contents", "Resources", "Notify.wav")));
+        run("codesign", ["--verify", "--strict", app]);
       } else {
         const icon = path.join(dataDir, "antigravity.png");
         assert.ok(fs.existsSync(icon));
