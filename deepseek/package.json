@@ -1,0 +1,48 @@
+{
+  "name": "dsh-plugins",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "plugins/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "check": "node scripts/check-plugin.mjs",
+    "check:profile": "node scripts/check-profile.mjs",
+    "test": "npm test --workspaces --if-present",
+    "test:tooling": "node --test scripts/test/*.test.mjs",
+    "check:template": "npm --prefix templates/plugin run build && npm --prefix templates/plugin test",
+    "verify": "npm run build && npm run check && npm test && npm run test:tooling && npm run check:template"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.1.0",
+    "@deepseek-ai/dsh-app-boot": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-scope": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-skill": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-skill-filesystem": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-tool-skill": "0.2.2-rc.1",
+    "@deepseek-ai/schemastery": "3.19.0",
+    "@shikijs/core": "4.5.0",
+    "@shikijs/engine-javascript": "4.5.0",
+    "@shikijs/langs": "4.5.0",
+    "esbuild": "^0.28.2",
+    "jsdom": "31.0.0",
+    "katex": "0.18.7",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-markdown": "10.1.0",
+    "rehype-katex": "7.0.1",
+    "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0",
+    "yaml": "^2.9.1"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "overrides": {
+    "katex": "$katex",
+    "zod": "4.6.7"
+  }
+}

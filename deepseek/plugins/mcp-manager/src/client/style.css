@@ -1,0 +1,156 @@
+/* Match the host's settings typography, controls and surfaces. */
+
+.dshmcp_navIcon {
+  display: inline-block;
+  flex-shrink: 0;
+  background-color: currentColor;
+  mask-position: center;
+  mask-repeat: no-repeat;
+  mask-size: 150%;
+}
+
+.dshmcp_page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+  padding-top: 16px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.dshmcp_title {
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+}
+
+.dshmcp_group {
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l4));
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-2));
+}
+
+.dshmcp_rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dshmcp_row,
+.dshmcp_skeletonRow {
+  padding-block: 10px;
+}
+
+.dshmcp_row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(36px, max-content);
+  align-items: center;
+  gap: 2px 12px;
+}
+
+
+
+.dshmcp_row + .dshmcp_row,
+.dshmcp_skeletonRow + .dshmcp_skeletonRow {
+  border-top: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.dshmcp_identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  min-width: 0;
+}
+
+.dshmcp_name {
+  min-width: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.dshmcp_transport,
+.dshmcp_reason {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.dshmcp_transport {
+  white-space: nowrap;
+}
+
+/* Composite the native off track over the same base surface as the Plugins page. */
+.dshmcp_switch[aria-checked='false'] {
+  background-color: var(--dsw-alias-bg-base);
+  background-image: linear-gradient(var(--dsw-alias-border-l3), var(--dsw-alias-border-l3));
+}
+
+.dshmcp_reason {
+  grid-column: 1 / -1;
+}
+
+.dshmcp_notice,
+.dshmcp_hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.dshmcp_notice_error {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.dshmcp_hint {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.dshmcp_messagePanel {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 16px;
+}
+
+.dshmcp_messageTitle {
+  margin: 0;
+  font-weight: 500;
+}
+
+.dshmcp_skeletonRow {
+  display: grid;
+  align-items: center;
+  min-height: 22px;
+}
+
+.dshmcp_skeletonLine {
+  display: block;
+  height: 12px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-skeleton);
+}
+
+.dshmcp_skeletonLine[data-w='34'] { width: 34%; }
+.dshmcp_skeletonLine[data-w='46'] { width: 46%; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .dshmcp_skeletonLine {
+    animation: dshmcp-pulse 1.6s ease-in-out infinite;
+  }
+}
+
+@keyframes dshmcp-pulse {
+  50% { opacity: 0.55; }
+}
