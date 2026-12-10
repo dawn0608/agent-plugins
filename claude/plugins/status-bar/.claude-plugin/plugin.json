@@ -1,8 +1,11 @@
 {
   "name": "status-bar",
-  "version": "1.1.0",
-  "description": "在 Claude Code 提示行右侧显示目录、模型、思考强度与上下文进度条",
+  "version": "1.2.0",
+  "description": "在 Claude Code 底部状态栏显示目录、模型、思考强度、上下文进度条与 DeepSeek 账户余额",
   "author": {
     "name": "Dawn"
+  },
+  "network": {
+    "hosts": ["api.deepseek.com"]
   }
 }

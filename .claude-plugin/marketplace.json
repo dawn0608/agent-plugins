@@ -8,7 +8,7 @@
     {
       "name": "status-bar",
       "source": "./claude/plugins/status-bar",
-      "description": "提示行右侧状态栏（目录、模型、推理强度与上下文进度条）"
+      "description": "底部状态栏（左下角 DeepSeek 余额 + 右下角目录、模型、推理强度与上下文进度条）"
     },
     {
       "name": "desktop-notify",

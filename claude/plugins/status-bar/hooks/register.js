@@ -6,12 +6,21 @@ import {
   normalizeEffort,
   savedEffortFrom,
 } from './status.js'
+import {
+  composeBalance,
+  parseDeepSeekBalance,
+  resolveDeepSeekConfig,
+} from './balance.js'
 
 const POLL_MS = 1000
 const TRANSITION_TIMEOUT_MS = 5000
 const FULL_RETRY_MS = 5000
 const FULL_RETRY_MAX_MS = 60000
 const FULL_RETRY_ATTEMPTS = 5
+const BALANCE_REFRESH_MS = 60000
+const BALANCE_TURN_COOLDOWN_MS = 10000
+const BALANCE_RETRY_MS = 30000
+const BALANCE_RETRY_MAX_MS = 300000
 
 let currentEffort
 let currentModel
@@ -57,6 +66,16 @@ let lastMeasurement
 // its own `next(e)` returns, so the post-compaction reset runs only if it did
 // not already happen.
 let sessionStartSeq = 0
+// DeepSeek account balance shown in the bottom-left footer (`PromptHint`) when
+// `ANTHROPIC_BASE_URL` targets `api.deepseek.com`.
+let currentBalance
+let balanceInFlight
+let balanceGeneration = 0
+let balanceNextAt = 0
+let balanceLastSuccessAt = 0
+let balanceRetryDelay = BALANCE_RETRY_MS
+let balanceTimer
+let balancePendingAfterTurn = false
 
 async function readEffort($, settings, model = currentModel) {
   const env = normalizeEffort(await $.env.get('CLAUDE_CODE_EFFORT_LEVEL'))
@@ -91,6 +110,154 @@ function cancelFullRetry() {
   if (fullRetryTimer) {
     fullRetryTimer.cancel()
     fullRetryTimer = undefined
+  }
+}
+
+function cancelBalanceTimer() {
+  if (balanceTimer) {
+    balanceTimer.cancel()
+    balanceTimer = undefined
+  }
+}
+
+function resetBalance({ keepValue = false } = {}) {
+  if (!keepValue) currentBalance = undefined
+  balanceInFlight = undefined
+  balanceGeneration += 1
+  balanceNextAt = 0
+  balanceRetryDelay = BALANCE_RETRY_MS
+  balancePendingAfterTurn = false
+  cancelBalanceTimer()
+}
+
+function scheduleBalanceRefresh($, delay) {
+  cancelBalanceTimer()
+  balanceNextAt = Date.now() + delay
+  const generation = balanceGeneration
+  try {
+    balanceTimer = $.clock.after(delay, () => {
+      balanceTimer = undefined
+      if (generation !== balanceGeneration) return
+      balanceNextAt = 0
+      requestBalanceRefresh($, { force: true })
+    })
+  } catch {
+    balanceTimer = undefined
+  }
+}
+
+async function readDeepSeekConfig($, settings) {
+  const [envBaseUrl, envToken, envApiKey, envDeepSeekKey] = await Promise.all([
+    $.env.get('ANTHROPIC_BASE_URL').catch(() => undefined),
+    $.env.get('ANTHROPIC_AUTH_TOKEN').catch(() => undefined),
+    $.env.get('ANTHROPIC_API_KEY').catch(() => undefined),
+    $.env.get('DEEPSEEK_API_KEY').catch(() => undefined),
+  ])
+  const quick = resolveDeepSeekConfig({ envBaseUrl, envToken, envApiKey, envDeepSeekKey })
+  if (quick) return quick
+  if (typeof envBaseUrl === 'string' && envBaseUrl.trim() !== '') return null
+  const resolved =
+    settings === undefined ? await $.settings.read().catch(() => undefined) : settings
+  const env = resolved?.env && typeof resolved.env === 'object' ? resolved.env : undefined
+  return resolveDeepSeekConfig({
+    envBaseUrl,
+    settingsBaseUrl: env?.ANTHROPIC_BASE_URL,
+    envToken,
+    settingsToken: env?.ANTHROPIC_AUTH_TOKEN,
+    envApiKey,
+    settingsApiKey: env?.ANTHROPIC_API_KEY,
+    envDeepSeekKey,
+    settingsDeepSeekKey: env?.DEEPSEEK_API_KEY,
+  })
+}
+
+function requestBalanceRefresh($, { force = false, settings } = {}) {
+  if (balanceInFlight) {
+    if (force) balancePendingAfterTurn = true
+    return
+  }
+  if (!force && balanceNextAt > 0 && Date.now() < balanceNextAt) return
+
+  const generation = balanceGeneration
+  const flight = { generation }
+  balanceInFlight = flight
+  balancePendingAfterTurn = false
+
+  void (async () => {
+    const config = await readDeepSeekConfig($, settings)
+    if (generation !== balanceGeneration) return
+    if (!config) {
+      const hadBalance = currentBalance !== undefined
+      currentBalance = undefined
+      cancelBalanceTimer()
+      balanceNextAt = Number.POSITIVE_INFINITY
+      if (hadBalance) $.ui.invalidate('ui.render')
+      return
+    }
+
+    let response
+    try {
+      response = await $.http.fetch(config.url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${config.token}`,
+          Accept: 'application/json',
+        },
+      })
+    } catch {
+      if (generation !== balanceGeneration) return
+      const delay = balanceRetryDelay
+      balanceRetryDelay = Math.min(BALANCE_RETRY_MAX_MS, balanceRetryDelay * 2)
+      scheduleBalanceRefresh($, delay)
+      return
+    }
+
+    if (generation !== balanceGeneration) return
+
+    if (response?.status === 401 || response?.status === 403) {
+      balanceRetryDelay = BALANCE_RETRY_MAX_MS
+      scheduleBalanceRefresh($, BALANCE_RETRY_MAX_MS)
+      return
+    }
+
+    const parsed = response?.ok ? parseDeepSeekBalance(response.text) : undefined
+    if (!parsed) {
+      const delay = balanceRetryDelay
+      balanceRetryDelay = Math.min(BALANCE_RETRY_MAX_MS, balanceRetryDelay * 2)
+      scheduleBalanceRefresh($, delay)
+      return
+    }
+
+    const changed = JSON.stringify(parsed) !== JSON.stringify(currentBalance)
+    currentBalance = parsed
+    balanceLastSuccessAt = Date.now()
+    balanceRetryDelay = BALANCE_RETRY_MS
+    scheduleBalanceRefresh($, BALANCE_REFRESH_MS)
+    if (changed) $.ui.invalidate('ui.render')
+  })()
+    .catch(() => {})
+    .finally(() => {
+      if (balanceInFlight === flight) {
+        balanceInFlight = undefined
+        if (generation === balanceGeneration && balancePendingAfterTurn) {
+          balancePendingAfterTurn = false
+          scheduleBalanceRefresh($, BALANCE_TURN_COOLDOWN_MS)
+        }
+      }
+    })
+}
+
+function triggerPostTurnBalance($) {
+  if (balanceNextAt === Number.POSITIVE_INFINITY) return
+  if (balanceInFlight) {
+    balancePendingAfterTurn = true
+    return
+  }
+  const elapsed = Date.now() - balanceLastSuccessAt
+  if (balanceLastSuccessAt === 0 || elapsed >= BALANCE_TURN_COOLDOWN_MS) {
+    requestBalanceRefresh($, { force: true })
+  } else {
+    scheduleBalanceRefresh($, BALANCE_TURN_COOLDOWN_MS - elapsed)
   }
 }
 
@@ -266,6 +433,7 @@ export function register(on) {
     effortFromTurn = false
     await loadEffort($, { force: true })
     startPolling($)
+    requestBalanceRefresh($)
     $.ui.invalidate('ui.render')
     return next(e)
   })
@@ -301,6 +469,7 @@ export function register(on) {
       pollTimer = undefined
       cancelTransitionTimer()
       resetFullReading()
+      resetBalance({ keepValue: true })
     }
     const result = await next(e)
     if (e.reason === 'clear' || e.reason === 'resume') {
@@ -373,6 +542,8 @@ export function register(on) {
         effortLoaded = false
       }
       resetFullReading()
+      resetBalance({ keepValue: true })
+      requestBalanceRefresh($, { force: true, settings })
       $.ui.invalidate('ui.render')
     }
     return settings
@@ -446,9 +617,32 @@ export function register(on) {
       // The turn's last response is the live figure again; until one lands, a
       // rewound conversation keeps drawing its exact full reading.
       if (!e.isAborted) liveTokensStale = false
+      triggerPostTurnBalance($)
       $.ui.invalidate('ui.render')
     }
     return result
+  })
+
+  on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const theirs = await next(e)
+    requestBalanceRefresh($)
+
+    const runs = composeBalance({
+      balance: currentBalance,
+      columns: e.viewport?.columns ?? 120,
+    })
+    if (runs.length === 0) return theirs
+
+    const children = [theirs]
+    for (const run of runs) {
+      children.push(
+        run.color
+          ? Text({ color: run.color, children: [run.text] })
+          : Text({ dimColor: true, children: [run.text] }),
+      )
+    }
+    return Box({ flexDirection: 'row', children })
   })
 
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {

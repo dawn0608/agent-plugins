@@ -1,0 +1,266 @@
+import { expect, mock, test } from 'claude-code/testing'
+import {
+  DEEPSEEK_BALANCE_URL,
+  balanceColorFor,
+  composeBalance,
+  formatWallet,
+  isDeepSeekBaseUrl,
+  parseDeepSeekBalance,
+  resolveDeepSeekConfig,
+} from '../hooks/balance.js'
+
+const PROMPT_HINT = {
+  plugin: 'status-bar',
+  component: 'PromptHint',
+  props: { isDraft: false, isWorking: false, hint: '(shift+tab to cycle)' },
+  surface: 'terminal' as const,
+  viewport: { columns: 120, rows: 40 },
+}
+
+function balanceResponse(total: string, currency = 'CNY', available = true) {
+  return {
+    value: {
+      status: 200,
+      ok: true,
+      headers: { 'content-type': 'application/json' },
+      text: JSON.stringify({
+        is_available: available,
+        balance_infos: [
+          {
+            currency,
+            total_balance: total,
+            granted_balance: '0.00',
+            topped_up_balance: total,
+          },
+        ],
+      }),
+    },
+  }
+}
+
+test('isDeepSeekBaseUrl only accepts official https://api.deepseek.com origins', () => {
+  expect(isDeepSeekBaseUrl('https://api.deepseek.com')).toBe(true)
+  expect(isDeepSeekBaseUrl('https://api.deepseek.com/anthropic')).toBe(true)
+  expect(isDeepSeekBaseUrl('https://api.deepseek.com/v1')).toBe(true)
+  expect(isDeepSeekBaseUrl('https://API.DEEPSEEK.COM:443/anthropic')).toBe(true)
+  expect(isDeepSeekBaseUrl('http://api.deepseek.com/anthropic')).toBe(false)
+  expect(isDeepSeekBaseUrl('https://api.deepseek.com.example.com/anthropic')).toBe(false)
+  expect(isDeepSeekBaseUrl('https://api.anthropic.com')).toBe(false)
+  expect(isDeepSeekBaseUrl('')).toBe(false)
+  expect(isDeepSeekBaseUrl(undefined)).toBe(false)
+})
+
+test('resolveDeepSeekConfig checks base URL and resolves token precedence', () => {
+  expect(
+    resolveDeepSeekConfig({
+      envBaseUrl: 'https://api.deepseek.com/anthropic',
+      envToken: 'tok-auth',
+      envApiKey: 'tok-api',
+      envDeepSeekKey: 'tok-ds',
+    }),
+  ).toEqual({ url: DEEPSEEK_BALANCE_URL, token: 'tok-auth' })
+
+  expect(
+    resolveDeepSeekConfig({
+      settingsBaseUrl: 'https://api.deepseek.com/anthropic',
+      settingsApiKey: 'tok-settings-api',
+    }),
+  ).toEqual({ url: DEEPSEEK_BALANCE_URL, token: 'tok-settings-api' })
+
+  expect(
+    resolveDeepSeekConfig({
+      envBaseUrl: 'https://api.deepseek.com/anthropic',
+      envDeepSeekKey: 'tok-ds',
+    }),
+  ).toEqual({ url: DEEPSEEK_BALANCE_URL, token: 'tok-ds' })
+
+  expect(
+    resolveDeepSeekConfig({
+      envBaseUrl: 'https://openrouter.ai/api',
+      envToken: 'tok-other',
+      envDeepSeekKey: 'tok-ds',
+    }),
+  ).toBe(null)
+
+  expect(
+    resolveDeepSeekConfig({
+      envBaseUrl: 'https://api.deepseek.com/anthropic',
+    }),
+  ).toBe(null)
+})
+
+test('parseDeepSeekBalance and formatting handle CNY, USD, multi-wallet and BOM', () => {
+  const parsed = parseDeepSeekBalance(
+    '\uFEFF' +
+      JSON.stringify({
+        is_available: true,
+        balance_infos: [
+          { currency: 'CNY', total_balance: '42.50' },
+          { currency: 'USD', total_balance: '0.00' },
+        ],
+      }),
+  )
+  expect(parsed).toEqual({
+    available: true,
+    wallets: [
+      { currency: 'CNY', total: 42.5 },
+      { currency: 'USD', total: 0 },
+    ],
+  })
+  expect(formatWallet({ currency: 'CNY', total: 42.5 })).toBe('¥42.50')
+  expect(formatWallet({ currency: 'USD', total: 3.2 })).toBe('$3.20')
+  expect(formatWallet({ currency: 'EUR', total: 1 })).toBe('EUR 1.00')
+  expect(parseDeepSeekBalance('not-json')).toBe(undefined)
+  expect(parseDeepSeekBalance(JSON.stringify({ is_available: true, balance_infos: [] }))).toBe(
+    undefined,
+  )
+})
+
+test('balanceColorFor and composeBalance apply thresholds and viewport widths', () => {
+  expect(balanceColorFor({ available: true, wallets: [{ currency: 'CNY', total: 50 }] })).toBe(
+    'green',
+  )
+  expect(balanceColorFor({ available: true, wallets: [{ currency: 'CNY', total: 15 }] })).toBe(
+    'yellow',
+  )
+  expect(balanceColorFor({ available: true, wallets: [{ currency: 'CNY', total: 4.99 }] })).toBe(
+    'red',
+  )
+  expect(balanceColorFor({ available: false, wallets: [{ currency: 'CNY', total: 100 }] })).toBe(
+    'red',
+  )
+  expect(balanceColorFor({ available: true, wallets: [{ currency: 'USD', total: 5 }] })).toBe(
+    'green',
+  )
+  expect(balanceColorFor({ available: true, wallets: [{ currency: 'USD', total: 2.5 }] })).toBe(
+    'yellow',
+  )
+  expect(balanceColorFor({ available: true, wallets: [{ currency: 'USD', total: 0.5 }] })).toBe(
+    'red',
+  )
+
+  const balance = { available: true, wallets: [{ currency: 'CNY', total: 42.5 }] }
+  expect(composeBalance({ balance, columns: 120 })).toEqual([
+    { text: 'DeepSeek ', dimColor: true },
+    { text: '¥42.50', color: 'green' },
+  ])
+  expect(composeBalance({ balance, columns: 40 })).toEqual([{ text: '¥42.50', color: 'green' }])
+  expect(composeBalance({ balance, columns: 29 })).toEqual([])
+})
+
+test('PromptHint fetches and renders DeepSeek balance when configured', async ($, on) => {
+  const requests: Array<{ url: string; auth?: string }> = []
+  mock.env(on, {
+    ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+    ANTHROPIC_AUTH_TOKEN: 'test-token',
+  })
+  on('http.fetch', ($, e) => {
+    requests.push({ url: e.url, auth: e.init?.headers?.Authorization })
+    return balanceResponse('42.50')
+  })
+
+  const clock = mock.clock(on)
+  const ui = await $.ui.mount(PROMPT_HINT)
+  await clock.settle()
+
+  expect(requests).toEqual([{ url: DEEPSEEK_BALANCE_URL, auth: 'Bearer test-token' }])
+  expect(await ui.keepsBeneath()).toBe(true)
+  const label = await ui.find({ type: 'Text', text: 'DeepSeek ' })
+  const amount = await ui.find({ type: 'Text', text: '¥42.50' })
+  expect(label?.props.dimColor).toBe(true)
+  expect(amount?.props.color).toBe('green')
+  await ui.unmount()
+})
+
+test('PromptHint stays untouched and skips fetch for non-DeepSeek providers', async ($, on) => {
+  let fetchCalls = 0
+  mock.env(on, {
+    ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+    ANTHROPIC_AUTH_TOKEN: 'other-token',
+  })
+  on('http.fetch', () => {
+    fetchCalls += 1
+    return balanceResponse('10.00')
+  })
+
+  const clock = mock.clock(on)
+  const ui = await $.ui.mount(PROMPT_HINT)
+  await clock.settle()
+
+  expect(fetchCalls).toBe(0)
+  expect(await ui.keepsBeneath()).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /DeepSeek|¥|\$/ })).toBe(undefined)
+  await ui.unmount()
+})
+
+test('balance refreshes periodically, keeps last value on transient errors, and retries', async ($, on) => {
+  let step = 0
+  mock.env(on, {
+    ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+    ANTHROPIC_AUTH_TOKEN: 'test-token',
+  })
+  on('http.fetch', () => {
+    step += 1
+    if (step === 1) return balanceResponse('42.50')
+    if (step === 2) return { value: { status: 503, ok: false, headers: {}, text: 'unavailable' } }
+    return balanceResponse('12.30')
+  })
+
+  const clock = mock.clock(on)
+  const ui = await $.ui.mount(PROMPT_HINT)
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: '¥42.50' })).toBeDefined()
+
+  // Periodic refresh fails transiently -> keep previous balance and schedule retry in 30s.
+  await clock.advance(60000)
+  await clock.settle()
+  expect(step).toBe(2)
+  expect(await ui.find({ type: 'Text', text: '¥42.50' })).toBeDefined()
+
+  // Retry succeeds -> updates displayed amount and color.
+  await clock.advance(30000)
+  await clock.settle()
+  expect(step).toBe(3)
+  const updated = await ui.find({ type: 'Text', text: '¥12.30' })
+  expect(updated).toBeDefined()
+  expect(updated?.props.color).toBe('yellow')
+  await ui.unmount()
+})
+
+test('balance reads DeepSeek config from settings.env and updates after turn.complete', async ($, on) => {
+  let fetches = 0
+  mock.env(on, {})
+  on('settings.read', () => ({
+    value: {
+      env: {
+        ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+        ANTHROPIC_AUTH_TOKEN: 'settings-token',
+      },
+    },
+  }))
+  on('turn.complete', () => ({ text: '' }))
+  on('http.fetch', () => {
+    fetches += 1
+    return balanceResponse(fetches === 1 ? '25.00' : '3.50')
+  })
+
+  const clock = mock.clock(on)
+  const ui = await $.ui.mount(PROMPT_HINT)
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: '¥25.00' })).toBeDefined()
+
+  await $.turn.complete({
+    turnId: 't1',
+    answer: 'done',
+    durationMs: 100,
+    isAborted: false,
+    usage: null,
+  })
+  await clock.advance(10000)
+  await clock.settle()
+  expect(fetches).toBe(2)
+  const low = await ui.find({ type: 'Text', text: '¥3.50' })
+  expect(low).toBeDefined()
+  expect(low?.props.color).toBe('red')
+  await ui.unmount()
+})
