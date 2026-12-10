@@ -18,8 +18,13 @@ function owned(entry, home, win) {
   }
   const start = prefix + "/.gemini/antigravity-cli/footer-status/releases/";
   const end = win ? "/agy-render.exe" : "/agy-render";
+  let bin = null;
   const m = cmd.match(/^(?:"([^"]+)"|'(.+)'|(\S+)) --notify$/);
-  const bin = m && (m[1] || m[2] || m[3]);
+  if (m) bin = m[1] || m[2] || m[3];
+  else if (win) {
+    const cd = cmd.match(/^cd \/d (.+) && agy-render\.exe --notify$/);
+    if (cd) bin = cd[1].replace(/\^([&|<>^()])/g, "$1") + end;
+  }
   return Boolean(bin && bin.startsWith(start) && bin.endsWith(end) && /^v\d+\.\d+\.\d+-(?:win32|darwin)-(?:arm64|x64)$/.test(bin.slice(start.length, -end.length)));
 }
 

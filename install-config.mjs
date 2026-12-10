@@ -6,6 +6,15 @@ import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 
 const shellQuote = s => "'" + s.replaceAll("'", "'\\''") + "'";
+const winSafePath = /^[A-Za-z0-9._:\\/-]+$/;
+const winEscapeDir = s => s.replace(/([&|<>^()])/g, "^$1");
+// Avoid embedded double quotes on Windows: agy runs shell commands via Go's
+// exec.Command("cmd", "/c", command), which escapes `"` as `\"` for cmd.exe.
+function winCommand(exe, args = "") {
+  const suffix = args ? " " + args : "";
+  if (winSafePath.test(exe)) return exe + suffix;
+  return `cd /d ${winEscapeDir(path.dirname(exe))} && ${path.basename(exe)}${suffix}`;
+}
 
 function read(file) {
   try { return fs.readFileSync(file, "utf8"); }
@@ -114,9 +123,9 @@ export function install(src) {
   const dest = path.join(releases, version + "-" + process.platform + "-" + process.arch);
   installFiles(src, dest, [...files, "VERSION", "LICENSE", "THIRD-PARTY.txt"]);
   const host = path.join(dest, win ? "StatusHost.exe" : renderer);
-  const command = win ? '"' + host + '"' : shellQuote(host);
+  const command = win ? winCommand(host) : shellQuote(host);
   const core = path.join(dest, renderer);
-  const hook = (win ? '"' + core + '"' : shellQuote(core)) + " --notify";
+  const hook = win ? winCommand(core, "--notify") : shellQuote(core) + " --notify";
   const before = JSON.stringify(hooks);
   mergeHooks(hooks, hook, home, win);
   if (win) {
