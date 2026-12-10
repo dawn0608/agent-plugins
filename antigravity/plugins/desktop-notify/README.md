@@ -26,7 +26,7 @@ agy plugin install .
 node scripts/setup.mjs
 ```
 
-> 说明：macOS 下若本机已安装 ChatGPT 桌面端，初始化会自动打包其默认通知提示音（`/Applications/ChatGPT.app/Contents/Resources/codex-notification.wav`）；也可用 `--sound <路径>` 指定 `.wav`/`.caf`/`.aiff`（或设置 `DESKTOP_NOTIFY_SOUND`），或传 `--default-sound` 改用系统默认音。首次弹窗时请在系统设置中允许通知。
+> 说明：macOS 下若本机已安装 ChatGPT 桌面端，初始化会自动打包其默认通知提示音（`/Applications/ChatGPT.app/Contents/Resources/codex-notification.wav`）；也可用 `--sound <路径>` 指定 `.wav`/`.caf`/`.aiff`（或设置 `DESKTOP_NOTIFY_SOUND`），或传 `--default-sound` 改用系统默认音。首次弹窗时请在系统设置中允许通知。Windows（含 PowerShell 7 环境）下会自动调用系统内置 Windows PowerShell 5.1（清理 `PSModulePath`）投递原生 Toast，无需额外模块。
 
 ## 配置与卸载
 

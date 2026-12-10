@@ -33,7 +33,7 @@ claude plugin uninstall status-bar@dawn-plugins
 - 无需任何配置。
 - 在 Claude Code **2.1.330+** 的 fullscreen TUI 上验证，使用 hooks module 与 `ui.render` 的 `SessionMode` 渲染点。
 - 目录名只显示最后一段；窄窗口从左往右依次省略目录名、模型名和思考强度，上下文段始终保留在最右端。
-- 思考强度显示实际生效的档位（`low`/`medium`/`high`/`xhigh`/`max`），`CLAUDE_CODE_EFFORT_LEVEL` 优先于会话内切换。
+- 思考强度显示实际生效的档位（`low`/`medium`/`high`/`xhigh`/`max`），支持全局 `effortLevel` 与按模型 `modelSettings.<model>.effortLevel`，`CLAUDE_CODE_EFFORT_LEVEL` 优先于会话内切换。
 - `/clear`、`/compact`、`/resume`、`/rewind` 后立即刷新上下文读数，不残留旧值。
 
 ## 验证

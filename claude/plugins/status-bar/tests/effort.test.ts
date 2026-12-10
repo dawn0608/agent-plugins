@@ -102,3 +102,52 @@ test('turn.complete passes through for the main loop', async ($, on) => {
   })
   expect(result.text).toBe('')
 })
+
+test('per-model effortLevel updates across PostModelSwitch', async ($, on) => {
+  let model = 'model-a'
+  on('session.start', () => ({ cwd: '/work' }))
+  on('session.model', () => ({ value: model }))
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { percent: 10, window: 100 }, rateLimits: [] },
+  }))
+  on('classic.PostModelSwitch', () => ({ value: {} }))
+  mock.env(on, {})
+  on('settings.read', () => ({
+    value: {
+      effortLevel: 'medium',
+      modelSettings: {
+        'model-a': { effortLevel: 'high' },
+        'model-b': { effortLevel: 'low' },
+      },
+    },
+  }))
+  stubTurnStep(on)
+
+  await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  const ui = await $.ui.mount(SITE)
+  expect(await ui.find({ type: 'Text', text: 'high' })).toBeDefined()
+
+  await drain($.turn.step({
+    turnId: 't',
+    index: 0,
+    model: 'model-a',
+    effort: 'max',
+    messageCount: 1,
+  }))
+  expect(await ui.find({ type: 'Text', text: 'max' })).toBeDefined()
+
+  model = 'model-b'
+  await $.classic.PostModelSwitch({
+    from_model: 'model-a',
+    to_model: 'model-b',
+    requested_model: 'model-b',
+    source: 'command',
+    context_tokens: 0,
+    prompt_cache_warm: false,
+    cache_ttl: '5m',
+    estimated_cache_write_usd: 0,
+  })
+  expect(await ui.find({ type: 'Text', text: 'low' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'max' })).toBe(undefined)
+  await ui.unmount()
+})

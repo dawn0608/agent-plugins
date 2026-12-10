@@ -124,9 +124,38 @@ describe("Antigravity status-bar", () => {
       };
       const expected = /5h 81%.*7d 92%.*▬+ 72%/;
       assert.match(
-        run(process.execPath, [script], JSON.stringify(sample)).replace(/\x1b\[[0-9;]*m/g, ""),
+        run(process.execPath, [script], "\uFEFF" + JSON.stringify(sample)).replace(/\x1b\[[0-9;]*m/g, ""),
         expected,
-        "standalone renderer",
+        "standalone renderer (UTF-8 BOM)",
+      );
+      assert.match(
+        run(
+          process.execPath,
+          [script],
+          JSON.stringify({
+            model: { display_name: "Sonnet 4.6 (High)" },
+            terminal_width: 100,
+            context_window: { context_window_size: 100, used_percentage: 25 },
+            quota: {
+              "3p-5h": { remaining_fraction: 0.77 },
+              "gemini-5h": { remaining_fraction: 0.11 },
+            },
+          }),
+        ).replace(/\x1b\[[0-9;]*m/g, ""),
+        /5h 77%.*Sonnet 4\.6.*high.*25%/,
+        "3p model prefix matching without claude keyword",
+      );
+      assert.match(
+        run(
+          process.execPath,
+          [script],
+          JSON.stringify({
+            terminal_width: 100,
+            quota: { "gemini-5h": { remaining_fraction: 0.65 } },
+          }),
+        ).replace(/\x1b\[[0-9;]*m/g, ""),
+        /5h 65%/,
+        "single quota prefix fallback when model is omitted",
       );
 
       const render = (obj) =>
@@ -174,9 +203,11 @@ describe("Antigravity status-bar", () => {
           "csc.exe",
         );
         const fixture = path.join(home, "agy.exe");
+        const fixturePlatform = process.arch === "x64" ? ["/platform:x64"] : ["/platform:anycpu"];
         run(csc, [
           "/nologo",
           "/codepage:65001",
+          ...fixturePlatform,
           "/out:" + fixture,
           path.join(pluginRoot, "test", "WindowsSession.cs"),
         ]);
@@ -186,6 +217,7 @@ describe("Antigravity status-bar", () => {
         run(csc, [
           "/nologo",
           "/codepage:65001",
+          "/platform:anycpu",
           "/out:" + copy,
           path.join(pluginRoot, "test", "CopyNotice.cs"),
         ]);
@@ -201,6 +233,7 @@ describe("Antigravity status-bar", () => {
           run(csc, [
             "/nologo",
             "/codepage:65001",
+            "/platform:anycpu",
             "/out:" + path.join(fallback, "agy.exe"),
             path.join(pluginRoot, "test", "StatusHostFallback.cs"),
           ]);

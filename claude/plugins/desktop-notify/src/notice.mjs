@@ -22,6 +22,7 @@ export function plain(value) {
       /(["']?(?:x-api-key|api[_-]?key|access_token|client_secret)["']?\s*[:=]\s*["']?)[^"'\s&,;}。；，！？]+/gi,
       "$1[已隐藏]",
     )
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -106,7 +107,7 @@ async function transcript(event) {
       }
     }
   } catch (e) {
-    if (!["ENOENT", "EACCES", "EISDIR"].includes(e.code)) throw e;
+    if (!["ENOENT", "EACCES", "EPERM", "EBUSY", "EISDIR"].includes(e.code)) throw e;
   }
   return state;
 }

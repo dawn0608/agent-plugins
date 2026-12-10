@@ -176,7 +176,15 @@ function doUninstall() {
     }
   }
   unregisterShell();
-  fs.rmSync(root, { recursive: true, force: true });
+  try {
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (err) {
+    if (win && ["EBUSY", "EPERM", "EACCES"].includes(err?.code)) {
+      console.log("已移除配置；部分运行中文件待关闭现有 agy 会话后可手动删除：" + root);
+      return;
+    }
+    throw err;
+  }
   console.log("已卸载 Antigravity status-bar。");
 }
 
@@ -205,25 +213,45 @@ function doInstall() {
       process.execPath + "\n",
       0o644,
     );
-    const csc = path.join(
-      process.env.SystemRoot || "C:\\Windows",
-      "Microsoft.NET",
-      "Framework64",
-      "v4.0.30319",
-      "csc.exe",
-    );
+    const sysRoot = process.env.SystemRoot || "C:\\Windows";
+    const csc = [
+      path.join(sysRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
+      path.join(sysRoot, "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe"),
+    ].find((p) => fs.existsSync(p));
+    if (!csc) throw new Error("未找到 .NET Framework 4.x csc.exe。");
+
+    // 清理上次更新时因进程占用而移走的旧可执行文件。
+    for (const name of fs.readdirSync(root)) {
+      if (name.startsWith("StatusHost.exe.old.")) {
+        try { fs.rmSync(path.join(root, name), { force: true }); } catch {}
+      }
+    }
+
     const stagedExe = path.join(root, "StatusHost." + randomUUID() + ".exe");
     const targetExe = path.join(root, "StatusHost.exe");
     try {
       run(csc, [
         "/nologo",
         "/codepage:65001",
+        "/platform:anycpu",
         "/optimize+",
         "/reference:System.Management.dll",
         "/out:" + stagedExe,
         path.join(pluginRoot, "windows", "StatusHost.cs"),
       ]);
-      fs.renameSync(stagedExe, targetExe);
+      // Windows 不允许覆盖正在运行的 .exe，但允许先将旧 .exe 改名再切入新版。
+      if (fs.existsSync(targetExe)) {
+        const retired = path.join(root, "StatusHost.exe.old." + randomUUID());
+        try {
+          fs.renameSync(targetExe, retired);
+        } catch {
+          fs.rmSync(targetExe, { force: true });
+        }
+        fs.renameSync(stagedExe, targetExe);
+        try { fs.rmSync(retired, { force: true }); } catch {}
+      } else {
+        fs.renameSync(stagedExe, targetExe);
+      }
     } finally {
       fs.rmSync(stagedExe, { force: true });
     }

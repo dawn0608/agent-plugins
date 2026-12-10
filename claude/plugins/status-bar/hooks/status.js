@@ -55,6 +55,17 @@ export function normalizeEffort(value) {
   return level
 }
 
+export function savedEffortFrom(settings, model) {
+  if (!settings || typeof settings !== 'object') return undefined
+  if (typeof model === 'string' && model !== '') {
+    const perModel = settings.modelSettings?.[model]?.effortLevel
+    if (perModel !== undefined && perModel !== null) {
+      return normalizeEffort(perModel)
+    }
+  }
+  return normalizeEffort(settings.effortLevel)
+}
+
 // What a settings merge leaves the effort at: `CLAUDE_CODE_EFFORT_LEVEL`
 // outranks every in-session pick, and a level a turn already ran at is in
 // force until the next request, so a saved preference must not replace it.

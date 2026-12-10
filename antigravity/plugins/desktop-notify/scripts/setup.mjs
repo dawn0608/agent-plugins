@@ -43,18 +43,42 @@ function resolveSoundFile() {
   return null;
 }
 
-const run = (bin, args) => execFileSync(bin, args, { stdio: "inherit", windowsHide: true });
+function winPowerShell() {
+  const sysRoot = process.env.SystemRoot || "C:\\Windows";
+  const full = path.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return fs.existsSync(full) ? full : "powershell.exe";
+}
+
+function winPsEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === "psmodulepath") delete env[key];
+  }
+  return env;
+}
+
+const run = (bin, args, extraEnv) =>
+  execFileSync(bin, args, {
+    stdio: "inherit",
+    windowsHide: true,
+    ...(extraEnv ? { env: extraEnv } : {}),
+  });
 
 if (uninstall) {
   fs.rmSync(path.join(dataDir, "Antigravity CLI.app"), { recursive: true, force: true });
   fs.rmSync(path.join(dataDir, "antigravity.png"), { force: true });
   if (process.platform === "win32" && !noRegister) {
-    run("powershell.exe", [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "Remove-Item -LiteralPath 'HKCU:\\Software\\Classes\\AppUserModelId\\AntigravityCLI.DesktopNotify' -ErrorAction SilentlyContinue; exit 0",
-    ]);
+    run(
+      winPowerShell(),
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Remove-Item -LiteralPath 'HKCU:\\Software\\Classes\\AppUserModelId\\AntigravityCLI.DesktopNotify' -ErrorAction SilentlyContinue; exit 0",
+      ],
+      winPsEnv(),
+    );
   }
   try {
     if (fs.existsSync(dataDir) && fs.readdirSync(dataDir).length === 0) {
@@ -133,17 +157,22 @@ if (process.platform === "darwin") {
   const icon = path.join(dataDir, "antigravity.png");
   fs.copyFileSync(path.join(pluginRoot, "assets", "antigravity.png"), icon);
   if (!noRegister) {
-    run("powershell.exe", [
-      "-NoProfile",
-      "-NonInteractive",
-      "-ExecutionPolicy",
-      "RemoteSigned",
-      "-File",
-      path.join(pluginRoot, "windows", "notify.ps1"),
-      "-Register",
-      "-Icon",
-      icon,
-    ]);
+    run(
+      winPowerShell(),
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        path.join(pluginRoot, "windows", "notify.ps1"),
+        "-Register",
+        "-Icon",
+        icon,
+      ],
+      winPsEnv(),
+    );
   }
   console.log("Antigravity Windows 通知已注册：" + icon);
 } else {

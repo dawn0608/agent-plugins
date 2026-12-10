@@ -4,6 +4,7 @@ import {
   dirName,
   mergedEffort,
   normalizeEffort,
+  savedEffortFrom,
 } from './status.js'
 
 const POLL_MS = 1000
@@ -14,6 +15,7 @@ const FULL_RETRY_ATTEMPTS = 5
 
 let currentEffort
 let currentModel
+let effortModel
 let effortLoaded = false
 // The effort a main-loop turn ran at: in force until the next request, so a
 // settings merge must not replace it with a saved preference.
@@ -56,17 +58,22 @@ let lastMeasurement
 // not already happen.
 let sessionStartSeq = 0
 
-async function readEffort($, settings) {
+async function readEffort($, settings, model = currentModel) {
   const env = normalizeEffort(await $.env.get('CLAUDE_CODE_EFFORT_LEVEL'))
   if (env !== undefined) return env
   const resolved = settings === undefined ? await $.settings.read() : settings
-  return normalizeEffort(resolved?.effortLevel)
+  const activeModel =
+    model ??
+    (resolved?.modelSettings ? await $.session.model().catch(() => undefined) : undefined)
+  return savedEffortFrom(resolved, activeModel)
 }
 
 async function loadEffort($, { force = false } = {}) {
-  if (effortLoaded && !force) return
+  if (effortLoaded && !force && (effortFromTurn || effortModel === currentModel)) return
   try {
-    currentEffort = await readEffort($)
+    const targetModel = currentModel
+    currentEffort = await readEffort($, undefined, targetModel)
+    effortModel = targetModel
     effortLoaded = true
   } catch {
     effortLoaded = false
@@ -122,6 +129,7 @@ function resetFullReading() {
 
 function markSession(id) {
   if (id === undefined || id === knownSessionId) return false
+  const switched = knownSessionId !== undefined
   knownSessionId = id
   pollGeneration += 1
   lastMeasurement = undefined
@@ -129,6 +137,7 @@ function markSession(id) {
   liveTokensStale = false
   resetFullReading()
   effortLoaded = false
+  if (switched) effortFromTurn = false
   transitioning = false
   compacting = false
   cancelTransitionTimer()
@@ -217,8 +226,13 @@ function startPolling($) {
           lastMeasurement = measured
         }
         if (model !== undefined && model !== currentModel) {
+          const switched = currentModel !== undefined
           currentModel = model
           resetFullReading()
+          if (switched) {
+            effortFromTurn = false
+            effortLoaded = false
+          }
           redraw = true
         }
         // A rewind removes turns from the transcript; the live figure then
@@ -329,6 +343,8 @@ export function register(on) {
   on('classic.PostModelSwitch', async ($, e, next) => {
     pollGeneration += 1
     resetFullReading()
+    effortFromTurn = false
+    effortLoaded = false
     $.ui.invalidate('ui.render')
     return next(e)
   })
@@ -341,13 +357,17 @@ export function register(on) {
     if (next.origin.plugin === 'engine' && e.source === undefined) {
       try {
         const env = normalizeEffort(await $.env.get('CLAUDE_CODE_EFFORT_LEVEL'))
+        const activeModel =
+          currentModel ??
+          (settings?.modelSettings ? await $.session.model().catch(() => undefined) : undefined)
         currentEffort = mergedEffort({
           env,
-          saved: settings?.effortLevel,
+          saved: savedEffortFrom(settings, activeModel),
           fromTurn: effortFromTurn,
           current: currentEffort,
         })
         if (env !== undefined || !effortFromTurn) effortFromTurn = false
+        effortModel = activeModel
         effortLoaded = true
       } catch {
         effortLoaded = false
@@ -438,10 +458,18 @@ export function register(on) {
 
     let model = currentModel
     try {
-      model = await $.session.model()
-      if (model !== currentModel) {
-        currentModel = model
-        resetFullReading()
+      const nextModel = await $.session.model()
+      if (nextModel !== undefined) {
+        model = nextModel
+        if (nextModel !== currentModel) {
+          const switched = currentModel !== undefined
+          currentModel = nextModel
+          resetFullReading()
+          if (switched) {
+            effortFromTurn = false
+            effortLoaded = false
+          }
+        }
       }
     } catch {
       // Between a clear and the new session's bind; draw what was last read.

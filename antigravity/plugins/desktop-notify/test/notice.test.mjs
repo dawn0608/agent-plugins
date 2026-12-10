@@ -163,22 +163,35 @@ describe("Antigravity desktop-notify", () => {
       } else {
         const icon = path.join(dataDir, "antigravity.png");
         assert.ok(fs.existsSync(icon));
-        const xml = run(
+        const psEnv = { ...process.env };
+        for (const k of Object.keys(psEnv)) {
+          if (k.toLowerCase() === "psmodulepath") delete psEnv[k];
+        }
+        const psBin = path.join(
+          process.env.SystemRoot || "C:\\Windows",
+          "System32",
+          "WindowsPowerShell",
+          "v1.0",
           "powershell.exe",
+        );
+        const xml = run(
+          fs.existsSync(psBin) ? psBin : "powershell.exe",
           [
+            "-NoLogo",
             "-NoProfile",
             "-ExecutionPolicy",
-            "RemoteSigned",
+            "Bypass",
             "-File",
             path.join(pluginRoot, "windows", "notify.ps1"),
             "-Preview",
             "-Icon",
             icon,
           ],
-          { input: JSON.stringify({ title: "合成测试 <&>", body: "测试 🎉" }) },
+          { input: "\uFEFF" + JSON.stringify({ title: "合成测试 <&>\x07", body: "测试 🎉" }), env: psEnv },
         );
         assert.match(xml, /合成测试 &lt;&amp;&gt;/);
         assert.match(xml, /测试 🎉/);
+        assert.match(xml, /appLogoOverride/);
       }
       run(process.execPath, [
         path.join(pluginRoot, "scripts", "setup.mjs"),

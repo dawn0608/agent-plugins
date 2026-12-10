@@ -3,6 +3,7 @@ import {
   colorFor,
   percentLabel,
   normalizeEffort,
+  savedEffortFrom,
   contextPercentFrom,
   dirName,
   mergedEffort,
@@ -100,6 +101,21 @@ test('normalizeEffort drops unset markers and keeps levels', () => {
   expect(normalizeEffort('unset')).toBe(undefined)
   expect(normalizeEffort('max')).toBe('max')
   expect(normalizeEffort(4096)).toBe('4096')
+})
+
+test('savedEffortFrom prefers per-model effortLevel over global effortLevel', () => {
+  const settings = {
+    effortLevel: 'high',
+    modelSettings: {
+      'model-low': { effortLevel: 'low' },
+      'model-auto': { effortLevel: 'auto' },
+    },
+  }
+  expect(savedEffortFrom(settings, 'model-low')).toBe('low')
+  expect(savedEffortFrom(settings, 'model-auto')).toBe(undefined)
+  expect(savedEffortFrom(settings, 'model-other')).toBe('high')
+  expect(savedEffortFrom(settings, undefined)).toBe('high')
+  expect(savedEffortFrom(undefined, 'model-low')).toBe(undefined)
 })
 
 test('mergedEffort lets the env outrank and keeps a running effort', () => {

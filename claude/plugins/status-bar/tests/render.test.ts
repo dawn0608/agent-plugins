@@ -517,3 +517,47 @@ test('a rewind drops the stale live figure and draws the exact one until a respo
   expect(await ui.find({ type: 'Text', text: ' 64%' })).toBeDefined()
   await ui.unmount()
 })
+
+test('a transient undefined model keeps the previous model and exact reading', async ($, on) => {
+  let model: string | undefined = 'claude-sonnet-5-5'
+  let fullCalls = 0
+  on('session.id', () => ({ value: 's1' }))
+  on('session.model', () => ({ value: model }))
+  on('session.usage', ($, e) => {
+    if (e.breakdown === 'full') {
+      fullCalls += 1
+      return {
+        value: {
+          startedAt: 0,
+          context: {
+            window: 1000000,
+            breakdown: { rawMaxTokens: 786432, percentage: 5, totalTokens: 39321 },
+          },
+          rateLimits: [],
+        },
+      }
+    }
+    return {
+      value: {
+        startedAt: 0,
+        context: { window: 1000000, breakdown: { rawMaxTokens: 786432, percentage: 7 } },
+        rateLimits: [],
+      },
+    }
+  })
+  on('classic.CwdChanged', () => ({ value: {} }))
+  const clock = mock.clock(on)
+  const ui = await $.ui.mount(SITE)
+  await clock.settle()
+  expect(fullCalls).toBe(1)
+  expect(await ui.find({ type: 'Text', text: 'claude-sonnet-5-5' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: ' 5%' })).toBeDefined()
+
+  model = undefined
+  await $.classic.CwdChanged({ old_cwd: '/a', new_cwd: '/b' })
+  await clock.settle()
+  expect(fullCalls).toBe(1)
+  expect(await ui.find({ type: 'Text', text: 'claude-sonnet-5-5' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: ' 5%' })).toBeDefined()
+  await ui.unmount()
+})

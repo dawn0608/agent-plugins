@@ -1,5 +1,5 @@
 /**
- * Custom status line for Antigravity CLI (agy), executed via Bun.
+ * Custom status line for Antigravity CLI (agy), executed via Node.js.
  *
  * Split footer layout (Claude Code style):
  *   Left:  <permission/cycle mode> ‧ 5h <XX%> ‧ 7d <XX%>
@@ -52,8 +52,9 @@ function displayWidth(text) {
 function dirName(p) {
   if (typeof p !== "string" || !p) return "";
   const cleaned = p.replace(/[\\/]+$/, "");
-  if (!cleaned) return p;
-  return path.basename(cleaned) || cleaned;
+  if (!cleaned) return p[0];
+  const segments = cleaned.split(/[\\/]+/).filter(Boolean);
+  return segments[segments.length - 1] || cleaned;
 }
 
 function splitModelEffort(modelObj) {
@@ -95,17 +96,19 @@ function renderContextBar(percent, width = BAR_WIDTH) {
 
 function quotaPrefix(data) {
   const hint = [data?.model?.display_name, data?.model?.id].filter(Boolean).join(" ").toLowerCase();
-  if (!hint) return "";
-  if (/claude|gpt|openai|anthropic|\bo[134]\b/.test(hint)) return "3p";
-  if (hint.includes("gemini")) return "gemini";
+  if (hint) {
+    if (/claude|sonnet|opus|haiku|gpt|codex|openai|anthropic|\bo[134]\b/.test(hint)) return "3p";
+    if (hint.includes("gemini")) return "gemini";
+  }
   // Some host versions expose only the active model group's buckets.
-  const prefixes = new Set(Object.keys(data.quota || {}).filter(k => /-(5h|weekly)$/.test(k)).map(k => k.replace(/-(5h|weekly)$/, "")));
+  const prefixes = new Set(Object.keys(data?.quota || {}).filter(k => /-(5h|weekly)$/.test(k)).map(k => k.replace(/-(5h|weekly)$/, "")));
   return prefixes.size === 1 ? [...prefixes][0] : "";
 }
 
 function renderQuotaSegments(data) {
   const quota = data?.quota || {};
   const prefix = quotaPrefix(data);
+  if (!prefix) return [];
   const fmtBucket = (label, bucket) => {
     if (bucket.pending) return `${DIM}${label} …${RESET}`;
     const frac = bucket?.remaining_fraction;
@@ -223,7 +226,16 @@ function read(file) {
 function writeChanged(file, text) {
   if (read(file) === text) return false;
   const tmp = file + ".tmp." + process.pid;
-  try { fs.writeFileSync(tmp, text, {mode: 0o600}); fs.renameSync(tmp, file); }
+  try {
+    fs.writeFileSync(tmp, text, {mode: 0o600});
+    for (let attempt = 0; ; attempt++) {
+      try { fs.renameSync(tmp, file); break; }
+      catch (err) {
+        if (process.platform !== "win32" || attempt >= 4 || !["EPERM", "EBUSY", "EACCES"].includes(err?.code)) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * (attempt + 1));
+      }
+    }
+  }
   finally { fs.rmSync(tmp, {force: true}); }
   return true;
 }
@@ -252,10 +264,12 @@ function snapshot(input) {
     model, cwd: dirName(input.workspace?.current_dir || input.cwd),
     context_window: {used_percentage: ready && Number.isFinite(ctx.used_percentage) ? Math.round(ctx.used_percentage) : null}, quota: {}};
   const prefix = quotaPrefix(input);
-  for (const suffix of ["5h", "weekly"]) {
-    const id = `${prefix}-${suffix}`;
-    const bucket = normalizedBucket(input.quota?.[id]);
-    if (bucket) state.quota[id] = bucket;
+  if (prefix) {
+    for (const suffix of ["5h", "weekly"]) {
+      const id = `${prefix}-${suffix}`;
+      const bucket = normalizedBucket(input.quota?.[id]);
+      if (bucket) state.quota[id] = bucket;
+    }
   }
   return state;
 }
@@ -325,7 +339,7 @@ function renew(command, flags) {
     });
     if (reply.status === 0) {
       let groups;
-      try { groups = JSON.parse(reply.stdout)?.command?.data?.groups; } catch {}
+      try { groups = JSON.parse((reply.stdout || "").replace(/^\uFEFF/, ""))?.command?.data?.groups; } catch {}
       if (Array.isArray(groups)) {
         const buckets = new Map(groups.flatMap(g => Array.isArray(g.buckets) ? g.buckets.map(b => [b.id, b]) : []));
         for (const [id, original] of Object.entries(first.state.quota)) {
@@ -349,7 +363,7 @@ export function runStatusBar() {
     if (process.argv[2] === "--refresh-expired") {
       if (scheduled) renew(process.argv[3], process.argv.slice(4));
     } else {
-      input = JSON.parse(fs.readFileSync(0, "utf8").trim() || "{}");
+      input = JSON.parse(fs.readFileSync(0, "utf8").replace(/^\uFEFF/, "").trim() || "{}");
       process.stdout.write(terminalFooter(input || {}));
     }
   } catch {

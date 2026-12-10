@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <util.h>
 #include <signal.h>
+#include <fcntl.h>
 #include <spawn.h>
 #include <cstdlib>
 #include <fstream>
@@ -128,7 +129,14 @@ class Display {
         } else args.insert(args.end(), {"status", wanted ? "on" : "off"});
         args.push_back(nullptr);
         pid_t pid;
-        if (posix_spawn(&pid, args[0], nullptr, nullptr, const_cast<char**>(args.data()), environ)) return;
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+        int rc = posix_spawn(&pid, args[0], &actions, nullptr, const_cast<char**>(args.data()), environ);
+        posix_spawn_file_actions_destroy(&actions);
+        if (rc) return;
         int code;
         while (waitpid(pid, &code, 0) < 0) { if (errno != EINTR) return; }
         if (WIFEXITED(code) && !WEXITSTATUS(code)) { extraRow = wanted; if (update) appliedFormat = tmuxFormat; }
@@ -149,6 +157,7 @@ class Display {
         }
         std::fputs("\0337\033[0m", stdout);
         moveTo(height - 1, 0);
+        std::fputs("\033[K", stdout);
         output(visibleLine);
         std::fputs("\033[0m\0338", stdout);
         return true;
@@ -256,8 +265,14 @@ public:
         posix_spawnattr_init(&attr);
         posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
         posix_spawnattr_setpgroup(&attr, 0);
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
         pid_t pid;
-        if (!posix_spawn(&pid, args[0], nullptr, &attr, args.data(), environ)) renewal = pid;
+        if (!posix_spawn(&pid, args[0], &actions, &attr, args.data(), environ)) renewal = pid;
+        posix_spawn_file_actions_destroy(&actions);
         posix_spawnattr_destroy(&attr);
     }
     void renewalEnded() {

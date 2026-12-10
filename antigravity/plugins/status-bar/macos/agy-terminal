@@ -34,7 +34,7 @@ export AGY_STATUS_BAR_REFRESH=1
 cleanup() {
     if [[ -n ${AGY_STATUS_BAR_SOCKET:-} ]]; then "$tmux_bin" -S "$AGY_STATUS_BAR_SOCKET" kill-server >/dev/null 2>&1 || :; fi
     rm -f "$session_dir/status" "$AGY_STATUS_BAR_FILE" "$session_dir"/footer.tmp.* "$session_dir"/footer.quota{,.tmp.*} "$session_dir"/footer.renewed{,.tmp.*} "$session_dir/socket"
-    rmdir "$session_dir"
+    rmdir "$session_dir" 2>/dev/null || rm -rf "$session_dir"
 }
 trap cleanup EXIT
 if [[ -z $tmux_bin || -n ${TMUX:-} ]]; then

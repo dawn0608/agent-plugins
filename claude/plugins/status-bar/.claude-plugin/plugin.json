@@ -1,6 +1,6 @@
 {
   "name": "status-bar",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "在 Claude Code 提示行右侧显示目录、模型、思考强度与上下文进度条",
   "author": {
     "name": "Dawn"

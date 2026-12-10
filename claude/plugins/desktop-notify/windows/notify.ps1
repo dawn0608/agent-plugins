@@ -1,23 +1,39 @@
 param([switch]$Register, [switch]$Preview, [string]$Icon)
 $ErrorActionPreference = 'Stop'
 $app = 'ClaudeCode.DesktopNotify'
-[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+$iconPath = if ($Icon) { [IO.Path]::GetFullPath($Icon) } else { '' }
 if ($Register) {
     $key = "HKCU:\Software\Classes\AppUserModelId\$app"
     $null = New-Item -Path $key -Force
     $null = New-ItemProperty -Path $key -Name DisplayName -Value 'Claude Code' -PropertyType String -Force
-    $null = New-ItemProperty -Path $key -Name IconUri -Value $Icon -PropertyType String -Force
+    if ($iconPath) {
+        $null = New-ItemProperty -Path $key -Name IconUri -Value $iconPath -PropertyType String -Force
+    }
     return
 }
 $reader = New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
-$notice = ConvertFrom-Json -InputObject $reader.ReadToEnd()
+$raw = $reader.ReadToEnd().TrimStart([char]0xFEFF).Trim()
+if ([string]::IsNullOrWhiteSpace($raw)) { return }
+$notice = ConvertFrom-Json -InputObject $raw
 $xml = New-Object Xml.XmlDocument
-$xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text/><text/><image placement="appLogoOverride"/></binding></visual></toast>')
+$xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text/><text/></binding></visual></toast>')
+$binding = $xml.GetElementsByTagName('binding')[0]
 $labels = $xml.GetElementsByTagName('text')
-$labels[0].InnerText = [string]$notice.title
-$labels[1].InnerText = [string]$notice.body
-$xml.GetElementsByTagName('image')[0].SetAttribute('src', ([Uri]::new($Icon)).AbsoluteUri)
-if ($Preview) { [Console]::Write($xml.OuterXml); return }
+$labels[0].InnerText = ([string]$notice.title) -replace '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]', ''
+$labels[1].InnerText = ([string]$notice.body) -replace '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]', ''
+if ($iconPath -and (Test-Path -LiteralPath $iconPath)) {
+    $img = $xml.CreateElement('image')
+    $img.SetAttribute('placement', 'appLogoOverride')
+    $img.SetAttribute('src', ([Uri]::new($iconPath)).AbsoluteUri)
+    $null = $binding.AppendChild($img)
+}
+if ($Preview) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($xml.OuterXml)
+    $stdout = [Console]::OpenStandardOutput()
+    $stdout.Write($bytes, 0, $bytes.Length)
+    $stdout.Flush()
+    return
+}
 $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
 $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType=WindowsRuntime]
 $dom = [Windows.Data.Xml.Dom.XmlDocument]::new()

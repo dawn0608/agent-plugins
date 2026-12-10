@@ -89,6 +89,10 @@ internal static class StatusHost {
         ref StartupInfo startup, out ProcessInfo process);
     [DllImport("kernel32.dll")]
     static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder exe, ref uint size);
 
     static Process Owner() {
         var entries = new Dictionary<uint,ProcessEntry>();
@@ -113,7 +117,7 @@ internal static class StatusHost {
     // agy stops statusline callbacks after 5 seconds and records a failure, which
     // surfaces as a TUI error. Keep every callback well inside that window: a
     // hung stdin or a stalled renderer falls back to the last rendered line.
-    const int InputDeadline=1000,RenderDeadline=2000;
+    const int InputDeadline=1000,RenderDeadline=3000;
     static string ReadInput() {
         var buffer=new MemoryStream();var gate=new object();
         var reader=new Thread(delegate() {
@@ -128,15 +132,15 @@ internal static class StatusHost {
         string input;lock(gate){input=Utf8.GetString(buffer.ToArray());}
         return input.Length>0 && input[0]=='\uFEFF' ? input.Substring(1) : input;
     }
+    static string EffectiveLine(string[] native,string[] overlay) {
+        if (native==null || native.Length<2 || string.IsNullOrEmpty(native[1])) return null;
+        if (native.Length>=6 && overlay!=null && overlay.Length>=2 && overlay[0]==native[2] && !string.IsNullOrEmpty(overlay[1]))
+            return overlay[1];
+        return native[1];
+    }
     static string Cached(string file) {
         if(file==null) return null;
-        try {
-            using(var st=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
-            using(var r=new StreamReader(st,Utf8)) {
-                string[] lines=r.ReadToEnd().Split('\n');
-                return lines.Length>=2 && lines[1].Length>0 ? lines[1] : null;
-            }
-        } catch(Exception) {return null;}
+        return EffectiveLine(Lines(file),Lines(file+".renewed"));
     }
     static bool Render(string input,string file,out string result) {
         result=null;Process child=null;
@@ -178,7 +182,7 @@ internal static class StatusHost {
     static string[] Lines(string f) {
         try {using (var st=new FileStream(f,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
              using (var r=new StreamReader(st,Utf8)) return r.ReadToEnd().Split('\n');}
-        catch (IOException) {return new string[0];}
+        catch (Exception) {return new string[0];}
     }
     static long Deadline(string[] native,string[] overlay) {
         long due;
@@ -199,7 +203,7 @@ internal static class StatusHost {
             string row=text.ToString().TrimEnd(' ','\0');
             string old=Colors.Replace(native[1],"")+"⠀";
             if (row!=old && (previous==null || row!=Colors.Replace(previous,"")+"⠀")) return;
-            string vt="\x1b"+"7\x1b["+(info.Window.Bottom-info.Window.Top+1)+";1H"+overlay[1]+"⠀\x1b[0m\x1b"+"8";
+            string vt="\x1b"+"7\x1b[0m\x1b["+(info.Window.Bottom-info.Window.Top+1)+";1H\x1b[K"+overlay[1]+"⠀\x1b[0m\x1b"+"8";
             WriteConsoleW(h,vt,(uint)vt.Length,out count,IntPtr.Zero);
         }
     }
@@ -311,11 +315,11 @@ internal static class StatusHost {
                   "\x1b[38;2;"+color[0]+";"+color[1]+";"+color[2]+"m"+label+"\x1b[0m\x1b"+"8";
         uint count;WriteConsoleW(h,vt,(uint)vt.Length,out count,IntPtr.Zero);
     }
-    static void CopyStatus(SafeFileHandle h,ScreenInfo info,string[] native) {
+    static void CopyStatus(SafeFileHandle h,ScreenInfo info,string[] native,string[] overlay) {
         if(native.Length<6) return;
         int width;if(!int.TryParse(native[0],out width)) return;
         if(info.Window.Right-info.Window.Left+1!=width) return;
-        string line=native[1];if(string.IsNullOrEmpty(line)) return;
+        string line=EffectiveLine(native,overlay);if(string.IsNullOrEmpty(line)) return;
         string vt="\x1b"+"7\x1b[0m\x1b["+(info.Window.Bottom-info.Window.Top+1)+";1H\x1b[K"+line+"⠀\x1b[0m\x1b"+"8";
         uint count;WriteConsoleW(h,vt,(uint)vt.Length,out count,IntPtr.Zero);
     }
@@ -327,7 +331,7 @@ internal static class StatusHost {
         }
         notice.Active=false;notice.Fading=false;notice.Saved=null;
     }
-    static void CopyNotice(SafeFileHandle h,string[] native,Notice notice) {
+    static void CopyNotice(SafeFileHandle h,string[] native,string[] overlay,Notice notice) {
         ScreenInfo info;if(h.IsInvalid||!GetConsoleScreenBufferInfo(h,out info)) return;
         int width=info.Window.Right-info.Window.Left+1,height=info.Window.Bottom-info.Window.Top+1;
         if(width<18||height<6) return;
@@ -348,7 +352,7 @@ internal static class StatusHost {
             notice.Active=true;notice.Fading=false;notice.Label=label;notice.Row=y;notice.X=x;
             notice.Length=width-x;notice.Until=now+CopyLifeMs;
             notice.Background=CopyBackground(h,notice.Saved[0].Attributes);
-            CopyStatus(h,info,native);
+            CopyStatus(h,info,native,overlay);
             CopyDraw(h,info,anchor,label,CopyColor);
             return;
         }
@@ -374,22 +378,37 @@ internal static class StatusHost {
     }
     static string SettingsArguments(Process owner) {
         var args=new List<string>();
-        using(var item=new ManagementObject("Win32_Process.Handle='"+owner.Id+"'")) {
-            string command=(string)item["CommandLine"];if(string.IsNullOrEmpty(command)) throw new InvalidOperationException();
-            int n;IntPtr vector=CommandLineToArgvW(command,out n);if(vector==IntPtr.Zero) throw new InvalidOperationException();
-            try {
-                for(int i=1;i<n;i++) {
-                    string arg=Marshal.PtrToStringUni(Marshal.ReadIntPtr(vector,i*IntPtr.Size));
-                    if ((arg=="--settings" || arg=="-settings") && i+1<n) {
-                        args.Add("--settings");args.Add(Quote(Marshal.PtrToStringUni(Marshal.ReadIntPtr(vector,(++i)*IntPtr.Size))));
-                    } else if(arg.StartsWith("--settings=") || arg.StartsWith("-settings=")) args.Add(Quote(arg));
-                }
-            } finally {LocalFree(vector);}
-        }
+        try {
+            using(var item=new ManagementObject("Win32_Process.Handle='"+owner.Id+"'")) {
+                string command=(string)item["CommandLine"];if(string.IsNullOrEmpty(command)) return "";
+                int n;IntPtr vector=CommandLineToArgvW(command,out n);if(vector==IntPtr.Zero) return "";
+                try {
+                    for(int i=1;i<n;i++) {
+                        string arg=Marshal.PtrToStringUni(Marshal.ReadIntPtr(vector,i*IntPtr.Size));
+                        if ((arg=="--settings" || arg=="-settings") && i+1<n) {
+                            args.Add("--settings");args.Add(Quote(Marshal.PtrToStringUni(Marshal.ReadIntPtr(vector,(++i)*IntPtr.Size))));
+                        } else if(arg.StartsWith("--settings=") || arg.StartsWith("-settings=")) args.Add(Quote(arg));
+                    }
+                } finally {LocalFree(vector);}
+            }
+        } catch(Exception) {return "";}
         return string.Join(" ",args.ToArray());
     }
+    static string OwnerExecutable(Process owner) {
+        IntPtr handle=OpenProcess(0x1000,false,(uint)owner.Id);
+        if (handle!=IntPtr.Zero) {
+            try {
+                uint size=32768;
+                var path=new StringBuilder((int)size);
+                if (QueryFullProcessImageNameW(handle,0,path,ref size) && size>0) return path.ToString();
+            } finally {CloseHandle(handle);}
+        }
+        return owner.MainModule.FileName;
+    }
     static void Renew(Process owner,string file) {
-        string args=Quote(Script)+" --refresh-expired "+Quote(owner.MainModule.FileName)+" "+SettingsArguments(owner);
+        string exe=OwnerExecutable(owner);
+        string settingsArgs=SettingsArguments(owner);
+        string args=Quote(Script)+" --refresh-expired "+Quote(exe)+(settingsArgs.Length>0?" "+settingsArgs:"");
         var info=new ProcessStartInfo(NodeExe(),args);info.UseShellExecute=false;info.CreateNoWindow=true;
         info.EnvironmentVariables["AGY_STATUS_BAR_WINDOWS_FILE"]=file;
         using(var job=Process.Start(info)) {if(!job.WaitForExit(24000)) try {job.Kill();} catch(InvalidOperationException) {}}
@@ -431,13 +450,13 @@ internal static class StatusHost {
                         }
                         int wait=WaitHandle.WaitAny(waits,timeout);
                         if(wait==0) break;
-                        if(console!=null&&!console.IsInvalid) {try {CopyNotice(console,native,notice);} catch(Exception) {}}
+                        if(console!=null&&!console.IsInvalid) {try {CopyNotice(console,native,overlay,notice);} catch(Exception) {}}
                     }
                     } finally {if(console!=null) console.Dispose();}
                 }
             } finally {
-                foreach(var name in new[]{"footer","footer.quota","footer.renewed"}) {try {File.Delete(Path.Combine(dir,name));}catch(IOException){}}
-                try {Directory.Delete(dir);}catch(IOException){}
+                foreach(var name in new[]{"footer","footer.quota","footer.renewed"}) {try {File.Delete(Path.Combine(dir,name));}catch(Exception){}}
+                try {Directory.Delete(dir);}catch(Exception){}
                 single.ReleaseMutex();
             }
         }

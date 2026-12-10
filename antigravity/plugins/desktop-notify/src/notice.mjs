@@ -19,7 +19,7 @@ const powershell = [
   "-NoProfile",
   "-NonInteractive",
   "-ExecutionPolicy",
-  "RemoteSigned",
+  "Bypass",
   "-File",
 ];
 const completed = new Set([
@@ -113,7 +113,10 @@ function session(id) {
   if (DatabaseSync) {
     let db;
     try {
-      db = new DatabaseSync(path.join(state, "conversation_summaries.db"), { readOnly: true });
+      db = new DatabaseSync(path.join(state, "conversation_summaries.db"), {
+        readOnly: true,
+        timeout: 1000,
+      });
       const row = db
         .prepare(
           "SELECT title,parent_conversation_id,nesting_depth FROM conversation_summaries WHERE conversation_id=?",
@@ -233,6 +236,21 @@ export async function notification(event) {
   return body ? { title, body } : null;
 }
 
+function winPowerShell() {
+  const sysRoot = process.env.SystemRoot || "C:\\Windows";
+  const full = path.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return fs.existsSync(full) ? full : "powershell.exe";
+}
+
+function winPsEnv() {
+  // 从 PowerShell 7 启动时移除 PSModulePath，避免 Windows PowerShell 5.1 加载 PS7 模块冲突。
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === "psmodulepath") delete env[key];
+  }
+  return env;
+}
+
 export function deliver(notice, dataDir = defaultDataDir()) {
   if (win) {
     const dataIcon = path.join(dataDir, "antigravity.png");
@@ -240,11 +258,12 @@ export function deliver(notice, dataDir = defaultDataDir()) {
       ? dataIcon
       : path.join(pluginRoot, "assets", "antigravity.png");
     return (
-      spawnSync("powershell.exe", [...powershell, winScript(), "-Icon", icon], {
+      spawnSync(winPowerShell(), [...powershell, winScript(), "-Icon", icon], {
         input: JSON.stringify(notice),
         encoding: "utf8",
+        env: winPsEnv(),
         windowsHide: true,
-        timeout: 7000,
+        timeout: 10000,
         stdio: ["pipe", "pipe", "pipe"],
       }).status === 0
     );
