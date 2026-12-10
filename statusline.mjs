@@ -12,6 +12,7 @@ import { spawnSync } from "node:child_process";
 
 const BAR_WIDTH = 8;
 const BAR_CELL = "▬";
+const LEFT_MARGIN = 2;
 const RIGHT_MARGIN = 2;
 const RESET = "\x1b[0m";
 const DIM = "\x1b[38;2;153;153;153m";
@@ -131,7 +132,7 @@ function formatStatus(data) {
   const rawCols = data?.terminal_width;
   const hasWidth = typeof rawCols === "number" && Number.isInteger(rawCols) && rawCols > 0;
   const cols = hasWidth ? rawCols : 120;
-  const available = Math.max(1, cols - RIGHT_MARGIN);
+  const available = Math.max(1, cols - RIGHT_MARGIN - LEFT_MARGIN);
 
   const [modelName, effort] = splitModelEffort(data?.model);
   const modelSeg = modelName ? `${MODEL_COLOR}${modelName}${RESET}` : "";
@@ -195,12 +196,12 @@ function formatStatus(data) {
     const room = available - (leftContent ? displayWidth(leftContent) + minGap : 0);
     rightContent = renderContextBar(usedPct, Math.max(0, Math.min(BAR_WIDTH, room - 5)));
   }
-  if (!rightContent) return leftContent;
+  if (!rightContent) return " ".repeat(LEFT_MARGIN) + leftContent;
   if (hasWidth) {
     const gap = Math.max(leftContent ? minGap : 0, available - displayWidth(leftContent) - displayWidth(rightContent));
-    return leftContent + " ".repeat(gap) + rightContent;
+    return " ".repeat(LEFT_MARGIN) + leftContent + " ".repeat(gap) + rightContent;
   }
-  return `${leftContent}  ${rightContent}`;
+  return " ".repeat(LEFT_MARGIN) + `${leftContent}  ${rightContent}`;
 }
 
 function tmuxFormat(line) {

@@ -99,6 +99,7 @@ try {
   assert.match(run(exe, [], JSON.stringify(sample)).replace(/\x1b\[[0-9;]*m/g, ""), expected, "standalone renderer");
   const render = obj => runShell(cfg.statusLine.command, JSON.stringify(obj)).replace(/\x1b\[[0-9;]*m/g, "");
   assert.match(render(sample), expected, "native status callback");
+  assert.ok(render(sample).startsWith("  "), "status line left margin");
   assert.doesNotMatch(render({ ...sample, context_window: { context_window_size: 1048576, current_usage: null, used_percentage: 0 } }), /▬/);
   const cache = path.join(home, "footer");
   const overlayEnv = win ? { AGY_WINDOWS_FOOTER_FILE: cache } : { AGY_FOOTER_PTY: "1", AGY_FOOTER_REFRESH: "1", AGY_FOOTER_FILE: cache };
