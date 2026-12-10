@@ -72,5 +72,7 @@ jobs:
           sed "s/local ref=main /local ref=$RELEASE_TAG /" claude/install.sh > dist/install.sh
           sed "s/Ref = 'main'/Ref = '$RELEASE_TAG'/" claude/install.ps1 > dist/install.ps1
           gh release create "$RELEASE_TAG" dist/* --verify-tag --latest=false --generate-notes
-          gh release view claude-notify-stable || gh release create claude-notify-stable --target "$(git rev-parse HEAD)" --prerelease --latest=false --title "Claude notify stable installers" --notes "Current stable installers."
+          newest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | grep -E '^claude-notify-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          if [[ "$newest" != "$RELEASE_TAG" ]]; then exit 0; fi
+          gh release view claude-notify-stable || gh release create claude-notify-stable --prerelease --latest=false --title "Claude notify stable installers" --notes "Current stable installers."
           gh release upload claude-notify-stable dist/install.sh dist/install.ps1 --clobber

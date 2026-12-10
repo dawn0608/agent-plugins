@@ -77,7 +77,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "agy-footer $RELEASE_TAG" --generate-notes --latest=false
-          gh release view antigravity-footer-stable --repo "$GITHUB_REPOSITORY" || gh release create antigravity-footer-stable --repo "$GITHUB_REPOSITORY" --target "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" --prerelease --latest=false --title "Antigravity footer stable installers" --notes "Current stable installers."
+          newest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | grep -E '^antigravity-footer-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          if [[ "$newest" != "$RELEASE_TAG" ]]; then exit 0; fi
+          gh release view antigravity-footer-stable --repo "$GITHUB_REPOSITORY" || gh release create antigravity-footer-stable --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --title "Antigravity footer stable installers" --notes "Current stable installers."
           gh release upload antigravity-footer-stable dist/install.sh dist/install.ps1 --repo "$GITHUB_REPOSITORY" --clobber
   verify-public-windows:
     if: always() && (needs.publish.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.verify_latest_only))
