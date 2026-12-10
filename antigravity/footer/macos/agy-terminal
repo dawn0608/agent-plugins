@@ -1,0 +1,51 @@
+#!/bin/bash
+# Put the interactive status line below agy's own message row.
+set -u
+agy_bin=$(type -P agy) || exit 127
+tmux_bin=$(type -P tmux || :)
+if [[ ! -t 0 || ! -t 1 || ! -t 2 || ${TERM:-dumb} == dumb ]]; then
+    exec "$agy_bin" "$@"
+fi
+
+is_interactive() {
+    while (( $# )); do
+        case "$1" in
+            -p|-p=*|-print|-print=*|--print|--print=*|-prompt|-prompt=*|--prompt|--prompt=*|--output-format|--output-format=*|--input-format|--input-format=*|--json-schema|--json-schema=*|--print-timeout|--print-timeout=*|-h|-help|--help|-v|--version|-version|help) return 1 ;;
+            --conversation|--resume|-r|--project|--model|--agent|--mode|--effort|--settings|--add-dir|--log-file|-i|--prompt-interactive)
+                (( $# >= 2 )) || return 1
+                shift 2
+                continue ;;
+            acp|agentapi|agent|agents|changelog|conversations|install|mcp|mic-serve|models|plugin|plugins|remote-control|update|usage) return 1 ;;
+        esac
+        shift
+    done
+    return 0
+}
+is_interactive "$@" || exec "$agy_bin" "$@"
+
+config_dir=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+session_dir=$(mktemp -d /tmp/agy-footer.XXXXXXXX) || exec "$agy_bin" "$@"
+export AGY_FOOTER_PTY=1
+unset AGY_FOOTER_SOCKET
+export AGY_FOOTER_TMUX="$tmux_bin"
+export AGY_FOOTER_FILE="$session_dir/footer"
+export AGY_FOOTER_RENDERER="$config_dir/agy-render"
+export AGY_FOOTER_REFRESH=1
+cleanup() {
+    if [[ -n ${AGY_FOOTER_SOCKET:-} ]]; then "$tmux_bin" -S "$AGY_FOOTER_SOCKET" kill-server >/dev/null 2>&1 || :; fi
+    rm -f "$session_dir/status" "$AGY_FOOTER_FILE" "$session_dir"/footer.tmp.* "$session_dir"/footer.quota{,.tmp.*} "$session_dir"/footer.renewed{,.tmp.*} "$session_dir/socket"
+    rmdir "$session_dir"
+}
+trap cleanup EXIT
+if [[ -z $tmux_bin || -n ${TMUX:-} ]]; then
+    "$config_dir/copy-notice" "$agy_bin" "$@"
+    exit $?
+fi
+export AGY_FOOTER_SOCKET="$session_dir/socket"
+"$tmux_bin" -S "$AGY_FOOTER_SOCKET" -f "$config_dir/footer.tmux.conf" new-session -s agy \
+    /bin/sh -c '"$@"; code=$?; printf "%s\n" "$code" > "${AGY_FOOTER_SOCKET%/*}/status"; exit "$code"' agy-terminal "$config_dir/copy-notice" "$agy_bin" "$@"
+code=$?
+if [[ -f $session_dir/status ]]; then
+    read -r code < "$session_dir/status"
+fi
+exit "$code"
