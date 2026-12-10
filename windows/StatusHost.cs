@@ -33,6 +33,14 @@ internal static class StatusHost {
         internal Rect Window;
         internal Coord Maximum;
     }
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct CharInfo {internal char Char;internal ushort Attributes;}
+    [StructLayout(LayoutKind.Sequential)]
+    struct ScreenInfoEx {
+        internal uint Size;internal Coord Buffer,Cursor;internal ushort Attributes;
+        internal Rect Window;internal Coord Maximum;internal ushort Popup;internal int Fullscreen;
+        [MarshalAs(UnmanagedType.ByValArray,SizeConst=16)] internal uint[] Colors;
+    }
     [DllImport("kernel32.dll")] static extern SafeFileHandle CreateToolhelp32Snapshot(uint flags,uint pid);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern bool Process32FirstW(SafeFileHandle h,ref ProcessEntry e);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern bool Process32NextW(SafeFileHandle h,ref ProcessEntry e);
@@ -42,6 +50,10 @@ internal static class StatusHost {
     [DllImport("kernel32.dll")] static extern bool GetConsoleScreenBufferInfo(SafeFileHandle h,out ScreenInfo s);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern bool ReadConsoleOutputCharacterW(SafeFileHandle h,StringBuilder text,uint len,Coord p,out uint count);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern bool WriteConsoleW(SafeFileHandle h,string s,uint len,out uint count,IntPtr unused);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern bool WriteConsoleOutputCharacterW(SafeFileHandle h,string s,uint len,Coord at,out uint count);
+    [DllImport("kernel32.dll")] static extern bool ReadConsoleOutputAttribute(SafeFileHandle h,[Out] ushort[] attrs,uint len,Coord at,out uint count);
+    [DllImport("kernel32.dll")] static extern bool WriteConsoleOutputAttribute(SafeFileHandle h,ushort[] attrs,uint len,Coord at,out uint count);
+    [DllImport("kernel32.dll")] static extern bool GetConsoleScreenBufferInfoEx(SafeFileHandle h,ref ScreenInfoEx s);
     [DllImport("shell32.dll",CharSet=CharSet.Unicode)] static extern IntPtr CommandLineToArgvW(string command,out int argc);
     [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
 
@@ -178,6 +190,175 @@ internal static class StatusHost {
             WriteConsoleW(h,vt,(uint)vt.Length,out count,IntPtr.Zero);
         }
     }
+    // agy reports a copy as a status flash that replaces the custom status
+    // line on the native last row for three seconds. Move it above the
+    // composer, restore the status line, and fade the hint out.
+    static readonly Regex CopyMessage=new Regex(@"^Copied (?:([0-9]+) characters?|[0-9]+ lines? \(([0-9]+) characters?\))(?: |$)");
+    static readonly int[] CopyColor={179,186,240};
+    const int CopyLifeMs=2500,CopyFadeMs=500,CopyPollMs=60,IdlePollMs=150;
+    class Notice {
+        internal bool Active,Fading;
+        internal long Until,FadeAt;
+        internal int Row,X,Length;
+        internal string Label="";
+        internal CharInfo[] Saved;
+        internal int[] Background;
+    }
+    static long NowMs() {return DateTime.UtcNow.Ticks/TimeSpan.TicksPerMillisecond;}
+    static int CopyCount(string row) {
+        var m=CopyMessage.Match(row.TrimEnd(' ','\0'));
+        if(!m.Success) return -1;
+        var g=m.Groups[1].Success?m.Groups[1]:m.Groups[2];
+        int n;return int.TryParse(g.Value,out n)?n:-1;
+    }
+    static string CopyLabel(int count,int width) {
+        string label="copied "+count+(count==1?" char":" chars");
+        if(width>=label.Length+16) label+=" to clipboard";
+        string hint=" · turn off auto-copy in /config";
+        if(width>=label.Length+hint.Length+3) label+=hint;
+        return label;
+    }
+    static char[,] CopyScreen(SafeFileHandle h,ScreenInfo info) {
+        int width=info.Window.Right-info.Window.Left+1,height=info.Window.Bottom-info.Window.Top+1;
+        var cells=new char[height,width];var line=new StringBuilder(width+1);
+        for(int y=0;y<height;y++) {
+            line.Length=0;uint count;
+            var at=new Coord();at.X=info.Window.Left;at.Y=(short)(info.Window.Top+y);
+            if(!ReadConsoleOutputCharacterW(h,line,(uint)width,at,out count)) return null;
+            string text=line.ToString();
+            for(int x=0;x<width;x++) {char ch=x<text.Length?text[x]:' ';cells[y,x]=ch=='\0'?' ':ch;}
+        }
+        return cells;
+    }
+    static bool CopyDivider(char[,] screen,int row,int width) {
+        int rules=0;
+        for(int x=0;x<width;x++) {
+            char ch=screen[row,x];
+            if(ch=='─'||ch=='━') rules++;
+            else if(ch!='\0'&&ch!=' ') return false;
+        }
+        return rules>=width-4;
+    }
+    static int CopyAnchor(char[,] screen,int height,int width) {
+        if(screen==null||!CopyDivider(screen,height-2,width)) return -1;
+        for(int y=height-4;y>=1;y--) if(screen[y+1,0]=='>'&&CopyDivider(screen,y,width)) return y-1;
+        return -1;
+    }
+    static string CopyRow(SafeFileHandle h,ScreenInfo info) {
+        int width=info.Window.Right-info.Window.Left+1;
+        var text=new StringBuilder(width+1);uint count;
+        var at=new Coord();at.X=info.Window.Left;at.Y=info.Window.Bottom;
+        if(!ReadConsoleOutputCharacterW(h,text,(uint)width,at,out count)) return null;
+        return text.ToString().TrimEnd(' ','\0');
+    }
+    static CharInfo[] CopyCells(SafeFileHandle h,int x,int y,int len) {
+        if(len<=0) return null;
+        var text=new StringBuilder(len+1);var at=new Coord();at.X=(short)x;at.Y=(short)y;uint count;
+        if(!ReadConsoleOutputCharacterW(h,text,(uint)len,at,out count)) return null;
+        var attrs=new ushort[len];var at2=new Coord();at2.X=(short)x;at2.Y=(short)y;
+        if(!ReadConsoleOutputAttribute(h,attrs,(uint)len,at2,out count)) return null;
+        string chars=text.ToString();var buffer=new CharInfo[len];
+        for(int i=0;i<len;i++) {buffer[i].Char=i<chars.Length?chars[i]:' ';buffer[i].Attributes=attrs[i];}
+        return buffer;
+    }
+    static bool CopyWrite(SafeFileHandle h,CharInfo[] buffer,int x,int y) {
+        if(buffer==null||buffer.Length==0) return false;
+        var text=new StringBuilder(buffer.Length);var attrs=new ushort[buffer.Length];
+        for(int i=0;i<buffer.Length;i++) {text.Append(buffer[i].Char);attrs[i]=buffer[i].Attributes;}
+        var at=new Coord();at.X=(short)x;at.Y=(short)y;uint count;
+        bool ok=WriteConsoleOutputCharacterW(h,text.ToString(),(uint)buffer.Length,at,out count);
+        var at2=new Coord();at2.X=(short)x;at2.Y=(short)y;
+        return WriteConsoleOutputAttribute(h,attrs,(uint)buffer.Length,at2,out count)&&ok;
+    }
+    // 0 = our label, 1 = blank, 2 = something else.
+    static int CopyState(CharInfo[] buffer,string label) {
+        bool ours=true,blank=true;
+        for(int i=0;i<buffer.Length;i++) {
+            char ch=buffer[i].Char=='\0'?' ':buffer[i].Char;
+            if(ch!=' ') blank=false;
+            if(ch!=(i<label.Length?label[i]:' ')) ours=false;
+        }
+        return ours?0:(blank?1:2);
+    }
+    static int[] CopyBackground(SafeFileHandle h,ushort attr) {
+        var info=new ScreenInfoEx();info.Colors=new uint[16];info.Size=(uint)Marshal.SizeOf(typeof(ScreenInfoEx));
+        if(!GetConsoleScreenBufferInfoEx(h,ref info)) return null;
+        uint color=info.Colors[(attr>>4)&0xF];
+        return new[]{(int)(color&0xFF),(int)((color>>8)&0xFF),(int)((color>>16)&0xFF)};
+    }
+    static int[] CopyFade(int[] background,double t) {
+        t=Math.Max(0,Math.Min(1,t));
+        return new[]{(int)Math.Round(CopyColor[0]+(background[0]-CopyColor[0])*t),
+                     (int)Math.Round(CopyColor[1]+(background[1]-CopyColor[1])*t),
+                     (int)Math.Round(CopyColor[2]+(background[2]-CopyColor[2])*t)};
+    }
+    static void CopyDraw(SafeFileHandle h,ScreenInfo info,int anchor,string label,int[] color) {
+        int width=info.Window.Right-info.Window.Left+1;
+        string vt="\x1b"+"7\x1b[0m\x1b["+(anchor+1)+";"+(width-1-label.Length)+"H\x1b[K"+
+                  "\x1b[38;2;"+color[0]+";"+color[1]+";"+color[2]+"m"+label+"\x1b[0m\x1b"+"8";
+        uint count;WriteConsoleW(h,vt,(uint)vt.Length,out count,IntPtr.Zero);
+    }
+    static void CopyStatus(SafeFileHandle h,ScreenInfo info,string[] native) {
+        if(native.Length<6) return;
+        int width;if(!int.TryParse(native[0],out width)) return;
+        if(info.Window.Right-info.Window.Left+1!=width) return;
+        string line=native[1];if(string.IsNullOrEmpty(line)) return;
+        string vt="\x1b"+"7\x1b[0m\x1b["+(info.Window.Bottom-info.Window.Top+1)+";1H\x1b[K"+line+"⠀\x1b[0m\x1b"+"8";
+        uint count;WriteConsoleW(h,vt,(uint)vt.Length,out count,IntPtr.Zero);
+    }
+    static void CopyEnd(SafeFileHandle h,Notice notice,bool restore) {
+        if(!notice.Active) return;
+        if(restore && notice.Saved!=null) {
+            var buffer=CopyCells(h,notice.X,notice.Row,notice.Length);
+            if(buffer!=null && CopyState(buffer,notice.Label)==0) CopyWrite(h,notice.Saved,notice.X,notice.Row);
+        }
+        notice.Active=false;notice.Fading=false;notice.Saved=null;
+    }
+    static void CopyNotice(SafeFileHandle h,string[] native,Notice notice) {
+        ScreenInfo info;if(h.IsInvalid||!GetConsoleScreenBufferInfo(h,out info)) return;
+        int width=info.Window.Right-info.Window.Left+1,height=info.Window.Bottom-info.Window.Top+1;
+        if(width<18||height<6) return;
+        long now=NowMs();
+        string row=CopyRow(h,info);int count=row==null?-1:CopyCount(row);
+        if(count>=0) {
+            int anchor=CopyAnchor(CopyScreen(h,info),height,width);
+            string label=anchor<0?null:CopyLabel(count,width);
+            int x=label==null?-1:width-2-label.Length;
+            if(x<0) {CopyEnd(h,notice,true);return;}
+            int y=info.Window.Top+anchor;
+            if(notice.Active&&(notice.Row!=y||notice.X!=x)) CopyEnd(h,notice,true);
+            var buffer=CopyCells(h,x,y,width-x);
+            if(buffer==null) return;
+            int state=notice.Active?CopyState(buffer,notice.Label):1;
+            if(state==2) {CopyEnd(h,notice,true);return;}
+            if(!notice.Active||state==1) notice.Saved=buffer;
+            notice.Active=true;notice.Fading=false;notice.Label=label;notice.Row=y;notice.X=x;
+            notice.Length=width-x;notice.Until=now+CopyLifeMs;
+            notice.Background=CopyBackground(h,notice.Saved[0].Attributes);
+            CopyStatus(h,info,native);
+            CopyDraw(h,info,anchor,label,CopyColor);
+            return;
+        }
+        if(!notice.Active) return;
+        if(now<notice.Until) {
+            var buffer=CopyCells(h,notice.X,notice.Row,notice.Length);
+            if(buffer==null) {CopyEnd(h,notice,false);return;}
+            int state=CopyState(buffer,notice.Label);
+            if(state==2) {CopyEnd(h,notice,false);return;}
+            if(state==1) {notice.Saved=buffer;CopyDraw(h,info,notice.Row-info.Window.Top,notice.Label,CopyColor);}
+            return;
+        }
+        if(!notice.Fading) {notice.Fading=true;notice.FadeAt=now;}
+        double t=(now-notice.FadeAt)/(double)CopyFadeMs;
+        if(t<1&&notice.Background!=null) {
+            var buffer=CopyCells(h,notice.X,notice.Row,notice.Length);
+            int state=buffer==null?2:CopyState(buffer,notice.Label);
+            if(state==2) {CopyEnd(h,notice,false);return;}
+            CopyDraw(h,info,notice.Row-info.Window.Top,notice.Label,CopyFade(notice.Background,t));
+            return;
+        }
+        CopyEnd(h,notice,true);
+    }
     static string SettingsArguments(Process owner) {
         var args=new List<string>();
         using(var item=new ManagementObject("Win32_Process.Handle='"+owner.Id+"'")) {
@@ -210,8 +391,12 @@ internal static class StatusHost {
                 using(var exited=new EventWaitHandle(false,EventResetMode.ManualReset)) {
                     exited.SafeWaitHandle=new SafeWaitHandle(owner.Handle,false);
                     FreeConsole();AttachConsole((uint)owner.Id);
+                    SafeFileHandle console=null;
+                    try {console=CreateFileW("CONOUT$",0xC0000000,3,IntPtr.Zero,3,0,IntPtr.Zero);} catch(Exception) {}
+                    var notice=new Notice();
                     var waits=new WaitHandle[]{exited,wake};long lastDue=0,retryAt=0;int backoff=30;
                     string previous=null;
+                    try {
                     while (!owner.HasExited) {
                         var native=Lines(file);var overlay=Lines(file+".renewed");
                         long due=Deadline(native,overlay),now=Now();
@@ -227,8 +412,15 @@ internal static class StatusHost {
                         }
                         // Re-check wall time after sleep, without any idle network calls.
                         int timeout=due==0 ? Timeout.Infinite : (int)(Math.Max(1,Math.Min(60,Math.Max(due,retryAt)-now))*1000);
-                        if(WaitHandle.WaitAny(waits,timeout)==0) break;
+                        if(console!=null&&!console.IsInvalid) {
+                            int poll=notice.Active?CopyPollMs:IdlePollMs;
+                            if(timeout<0||timeout>poll) timeout=poll;
+                        }
+                        int wait=WaitHandle.WaitAny(waits,timeout);
+                        if(wait==0) break;
+                        if(console!=null&&!console.IsInvalid) {try {CopyNotice(console,native,notice);} catch(Exception) {}}
                     }
+                    } finally {if(console!=null) console.Dispose();}
                 }
             } finally {
                 foreach(var name in new[]{"footer","footer.quota","footer.renewed"}) {try {File.Delete(Path.Combine(dir,name));}catch(IOException){}}

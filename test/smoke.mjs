@@ -135,6 +135,9 @@ try {
     const csc = path.join(process.env.SystemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
     run(csc, ["/nologo", "/codepage:65001", "/out:" + fixture, path.resolve("test", "WindowsSession.cs")]);
     run(fixture, [status]);
+    const copy = path.join(home, "CopyNotice.exe");
+    run(csc, ["/nologo", "/codepage:65001", "/out:" + copy, path.resolve("test", "CopyNotice.cs")]);
+    run(copy, [status]);
     // A hung or failing renderer must return the cached line instead of
     // overrunning agy's 5-second statusline deadline.
     const fallback = fs.mkdtempSync(path.join(os.tmpdir(), "agy-fallback-"));
