@@ -16,6 +16,7 @@ import {
   unpack,
   protect,
   supported,
+  environmentReport,
   dry,
   remove,
   doctor,
@@ -45,8 +46,16 @@ const old = [
   "footer-status@dawn-mods",
   "document-skills@anthropic-agent-skills",
 ];
-function legacy(command) {
+function legacy({ command, args }) {
   if (typeof command !== "string") return false;
+  if (Array.isArray(args) && args.length) {
+    if (!win || !/^python(?:3)?[.]exe$/i.test(path.win32.basename(command))) return false;
+    const script = args.at(-1);
+    const flags = args.slice(0, -1);
+    return typeof script === "string" &&
+      path.win32.normalize(script).toLowerCase() === path.join(config, "hooks", "notify-claude.py").toLowerCase() &&
+      (!flags.length || (flags.length === 2 && flags[0] === "-X" && flags[1] === "utf8"));
+  }
   const files = [
     "stop-notification.sh",
     "stop-notification.ps1",
@@ -86,7 +95,7 @@ function filter(settings) {
         continue;
       }
       const hooks = rule.hooks.filter(
-        (h) => !(h.type === "command" && legacy(h.command)),
+        (h) => !(h.type === "command" && legacy(h)),
       );
       count += rule.hooks.length - hooks.length;
       if (hooks.length || !rule.hooks.length) kept.push({ ...rule, hooks });
@@ -105,6 +114,7 @@ function main() {
   if (doctor || dry) {
     console.log(
       JSON.stringify({
+        ...environmentReport(),
         tool: "claude",
         version: run(cli, ["--version"]).trim(),
         platform: process.platform,

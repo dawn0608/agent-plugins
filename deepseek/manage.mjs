@@ -13,6 +13,7 @@ import {
   run,
   protect,
   supported,
+  environmentReport,
   dry,
   remove,
   doctor,
@@ -117,6 +118,7 @@ function main() {
   if (doctor || dry) {
     console.log(
       JSON.stringify({
+        ...environmentReport(),
         tool: "dsh",
         version: call("--version").trim(),
         desktopRunning: busy,

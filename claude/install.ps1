@@ -40,7 +40,7 @@ try {
         foreach ($asset in @($name,"$name.sha256")) {
             $dest = Join-Path $tmp $asset
             if ($Offline) { Copy-Item -LiteralPath (Join-Path $Offline $asset) $dest }
-            else { Invoke-WebRequest -UseBasicParsing "https://github.com/dawn0608/agent-plugins/releases/download/claude-notify-v0.1.0/$asset" -OutFile $dest }
+            else { Invoke-WebRequest -UseBasicParsing "https://github.com/dawn0608/agent-plugins/releases/download/claude-notify-v0.1.1/$asset" -OutFile $dest }
         }
         $zip = Join-Path $tmp $name
         if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne ((Get-Content "$zip.sha256" -Raw).Trim() -split '\s+')[0]) { throw 'SHA-256 mismatch.' }

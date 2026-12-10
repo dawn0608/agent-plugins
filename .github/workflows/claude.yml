@@ -56,7 +56,7 @@ jobs:
       - run: bun test
         working-directory: claude/plugins/notify
       - run: node scripts/sync-document-skills.mjs --block claude --check
-      - run: bun scripts/package.mjs v0.1.0
+      - run: bun scripts/package.mjs v0.1.1
         working-directory: claude/plugins/notify
       - name: Verify isolated installation and uninstall
         run: node claude/test-install.mjs claude/plugins/notify/dist

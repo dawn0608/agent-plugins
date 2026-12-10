@@ -14,6 +14,7 @@ import {
   unpack,
   protect,
   supported,
+  environmentReport,
   dry,
   remove,
   doctor,
@@ -76,6 +77,7 @@ function main() {
   if (doctor || dry) {
     console.log(
       JSON.stringify({
+        ...environmentReport(),
         tool: "agy",
         version: run(cli, ["--version"]).trim(),
         footerVersion: exists(active)

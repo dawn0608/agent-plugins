@@ -26,7 +26,25 @@ export const dry = has("--dry-run"),
   doctor = has("doctor") || has("--report");
 export const exists = fs.existsSync;
 export const read = (f) => fs.readFileSync(f, "utf8").replace(/^\uFEFF/, "");
-export const json = (f, d) => (exists(f) ? JSON.parse(read(f)) : d);
+export function json(file, fallback) {
+  if (!exists(file)) return fallback;
+  try { return JSON.parse(read(file)); }
+  catch { throw Error("无法读取 JSON 文件 " + path.basename(file)); }
+}
+export function environmentReport() {
+  if (!has("--report")) return {};
+  const info = { platform: process.platform, osVersion: os.release() };
+  if (win) {
+    const ps = spawnSync("powershell.exe", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"], {encoding:"utf8", windowsHide:true});
+    info.powerShell = ps.stdout?.trim() || null;
+  }
+  info.network = {};
+  for (const host of ["github.com", "registry.npmjs.org"]) {
+    const check = spawnSync(win ? "curl.exe" : "curl", ["-fsSI", "--max-time", "5", "https://" + host + "/"], {stdio:"ignore", windowsHide:true});
+    info.network[host] = check.status === 0;
+  }
+  return info;
+}
 export function atomic(file, content) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = file + "." + randomUUID();
@@ -180,7 +198,8 @@ export function protect(paths, fn) {
 }
 export function supported(tool) {
   if (!tool) {
-    console.log(block + "：未检测到宿主工具，跳过。");
+    if (has("--report")) console.log(JSON.stringify({tool:block, installed:false, ...environmentReport()}));
+    else console.log(block + "：未检测到宿主工具，跳过。");
     return false;
   }
   return true;

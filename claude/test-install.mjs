@@ -53,12 +53,21 @@ const install = (...args) =>
         ...args,
       ]);
 try {
-  install("--dry-run");
+  const settings = path.join(env.CLAUDE_CONFIG_DIR, "settings.json");
+  fs.mkdirSync(env.CLAUDE_CONFIG_DIR, {recursive:true});
+  const script = path.join(env.CLAUDE_CONFIG_DIR, "hooks", "notify-claude.py");
+  const legacy = win
+    ? { type: "command", command: "C:\\Python\\python.exe", args: ["-X", "utf8", script] }
+    : { type: "command", command: 'sh "' + path.join(env.CLAUDE_CONFIG_DIR, "hooks", "stop-notification.sh") + '"' };
+  const other = { type: "command", command: "echo preserved" };
+  fs.writeFileSync(settings, JSON.stringify({hooks:{Stop:[{hooks:[legacy, other]}]}}));
+  assert.equal(JSON.parse(install("--dry-run")).legacyHooks, 1);
   install();
   install();
   const state = JSON.parse(install("doctor").trim());
   assert.equal(state.plugins.filter((p) => p.enabled).length, 3);
   assert.equal(state.legacyHooks, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(settings, "utf8")).hooks.Stop[0].hooks, [other]);
   const input = JSON.stringify({
     hook_event_name: "Stop",
     cwd: "example",

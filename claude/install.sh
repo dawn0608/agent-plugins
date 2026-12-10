@@ -32,7 +32,7 @@ main() {
         local name="claude-notify-macos-$arch.tar.gz"
         for asset in "$name" "$name.sha256"; do
             if [[ -n "$offline" ]]; then cp -- "$offline/$asset" "$tmp/$asset"
-            else curl -fsSL --retry 3 "https://github.com/dawn0608/agent-plugins/releases/download/claude-notify-v0.1.0/$asset" -o "$tmp/$asset"; fi
+            else curl -fsSL --retry 3 "https://github.com/dawn0608/agent-plugins/releases/download/claude-notify-v0.1.1/$asset" -o "$tmp/$asset"; fi
         done
         (cd "$tmp" && shasum -a 256 -c "$name.sha256" && tar -xzf "$name")
         BUN_BE_BUN=1 "$tmp/claude-notify" "$here/manage.mjs" "$@"
