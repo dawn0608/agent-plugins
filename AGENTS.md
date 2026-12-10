@@ -1,52 +1,29 @@
-# 项目开发规范
+# agy-footer 开发规范
 
-继承全局 `AGENTS.md`，仅保留适用于当前项目的规则。技术选型以现有项目为准；仅在技术未定且符合需求时采用以下默认方案。
+继承全局 `AGENTS.md`；本文件仅记录本项目特有事实、命令与硬约束。
 
-## 项目约定
+## 项目定位
 
-- 启动、检查、构建及部署命令以根 `README.md`、其引用文档和项目脚本为准，不猜测或编造命令。
-- 模块文档放在根目录 `docs/`；只在对应任务需要时读取。
-- 新增或修改用户可见行为、接口、配置、部署或使用方式时，同步更新相关文档。
-- `docs/` 仅保留对后续开发有实际价值、与当前实现一致的架构设计、关键约束和操作文档；避免堆积临时计划、过程记录、重复说明及无效文档。
-- 优先更新或合并现有文档，不为每次任务新建文档；开发过程中发现过期、重复或无用内容时及时修正或清理，删除前确认没有有效引用或仍需保留的信息。
-- 环境差异和敏感参数通过配置注入。环境文件、缓存、日志及本地数据不入库；`.env.example` 仅包含公开变量名、分组说明和非敏感示例值。
-- 测试环境与生产环境隔离，不使用生产数据进行常规开发和测试。
+- Antigravity CLI 的跨平台（macOS arm64/x64、Windows x64）终端状态栏与桌面通知 hook，发布包内置运行时并支持单命令安装/更新与离线安装。
 
-## 工程与技术选型
+## 常用命令
 
-- 已有项目沿用有效架构和依赖，不为统一技术栈而重构。
-- 新项目默认优先单仓库模块化单体；全栈项目可采用 `backend/`、`frontend/` 分层。
+- 本地源码联调关联：`bash scripts/link.sh`（切回已装稳定版：`bash scripts/link.sh --unlink`）
+- 本地打包：`bun scripts/package.mjs v1.0.0`（需 Bun `1.4.5`，macOS 另需 Xcode CLT）
+- 冒烟测试：`bun test/smoke.mjs`
+- Windows、离线安装与双端同步命令见 [README.md](README.md)，不猜测或编造
 
-### 后端与数据
+## 目录与模块
 
-- Python 后端及脚本默认使用 `uv` 管理依赖和锁文件，Ruff 做 lint，Pyright 做类型检查，pytest 做测试。
-- Python HTTP API 默认采用 FastAPI + Pydantic。
-- 服务端关系数据库默认采用 PostgreSQL；Python 项目使用 SQLAlchemy + Alembic。轻量单机或嵌入式场景可采用 SQLite。
-- 依赖增删使用 `uv add` / `uv remove`；锁文件通过 `uv lock` 更新，禁止手动修改 `uv.lock`。版本约束按兼容性及项目需求确定。
-- 数据库 Schema 变更必须使用 Alembic migration。可通过 `--autogenerate` 生成初稿，但必须审查迁移内容；禁止绕过迁移流程直接修改受管理的数据库结构。
-- Redis 仅在需要缓存、队列或协调能力时引入。
+- `statusline.mjs`、`notifications.mjs`、`entry.mjs`：双平台共用的状态栏渲染、通知摘要与运行入口
+- `install-config.mjs`、`hook-config.mjs`、`install.sh`、`install.ps1`：安装、配置合并与旧版 `notify-agy.py` 迁移
+- `macos/`：macOS 终端启动器、tmux/PTY 适配与原生通知（`agy-terminal`、`Notice.m`、`copy-notice.cpp`）
+- `windows/`：Windows 控制台宿主与原生 Toast（`StatusHost.cs`、`notify.ps1`）
+- `scripts/`、`test/`：源码链接、打包（`package.mjs`）与跨平台测试
 
-### 前端
+## 项目约束
 
-- 简单静态页面优先原生 HTML/CSS；交互应用默认采用 React + TypeScript（strict）+ Vite + pnpm，新 React 项目使用 ESLint。
-- 需要 SSR、预渲染或服务端组件时采用 Next.js。
-- 需要样式方案或组件库时优先考虑 Tailwind CSS + shadcn/ui。
-- OpenAPI 对接优先生成类型与客户端；禁止手动修改生成文件，应修改源定义后重新生成。
-- 浏览器端只使用允许公开的配置，不暴露密钥。
-- 全栈项目优先使用统一对外入口，通过 `/api` 等路径转发后端请求；API 地址优先采用相对路径。
-- 组件测试按需使用 Vitest + React Testing Library。
-
-## 构建与部署
-
-- 自管单服务器默认采用 Linux + Docker Compose；托管应用或静态站点优先使用目标平台支持的部署方式。
-- 容器镜像和依赖默认使用官方源；网络受限时可切换至可信且经过验证的镜像源，保持 TLS 校验开启。
-- Docker 部署配置应区分本地运行与服务器运行环境，敏感值不得提交到仓库。
-
-## 智能体开发与评测
-
-仅适用于包含模型调用或工具调用的业务功能。
-
-- 简单场景优先采用直接模型调用或最小工作流；需要状态编排、持久恢复或复杂分支时优先考虑 LangGraph。
-- LangChain 相关开发优先通过 MCP LangChain Docs 查询官方文档。
-- 业务提示词按业务存放在根目录 `prompts/` 下，使用 Markdown 模板，纳入版本管理并随应用发布；模板变量使用 `{}`，字面量花括号使用 `{{}}` 转义。
-- 模型相关功能通过真实调用和代表性业务案例验收；行为变更时回归受影响案例。
+- `statusline.mjs` 与 `notifications.mjs` 由 macOS 与 Windows 共用，改动需兼顾双端行为及 `AGY_SUPPRESS_NOTIFICATIONS=1` 静音开关。
+- 安装与配置合并必须保留 `~/.gemini/config/hooks.json` 同事件下已注册的其他 hook，不覆写用户自有规则。
+- 通知摘要在本机读会话时须滤除子会话、取消与中间回复并遮盖常见凭据；Windows 状态栏回调须保持约 3 秒内部超时回退，避免触发 agy 5 秒超时报错。
+- 仅同步代码，不同步本机会话、额度缓存与机器绝对路径；正式 Release 由推送 `v*` 标签触发 `.github/workflows/release.yml`，未经授权不得打发布标签。
