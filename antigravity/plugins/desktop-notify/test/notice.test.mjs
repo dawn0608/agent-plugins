@@ -23,25 +23,53 @@ function preview(event, rawPrefix = "") {
 }
 
 describe("Antigravity desktop-notify", () => {
+  test("仅挂载 Stop 与 PreToolUse 钩子", () => {
+    const hooks = JSON.parse(fs.readFileSync(path.join(pluginRoot, "hooks.json"), "utf8"));
+    assert.deepEqual(Object.keys(hooks["desktop-notify"]).sort(), ["PreToolUse", "Stop"]);
+  });
+
   test("提问、回复摘要、错误原因与过滤规则", () => {
-    const ask = {
+    const askOne = {
+      hookEventName: "PreToolUse",
+      toolCall: { name: "ask_question", args: { questions: [{ question: "使用哪套方案？" }] } },
+      lastUserInput: "合成测试 <&>",
+    };
+    assert.deepEqual(preview(askOne), {
+      title: "合成测试 <&>",
+      body: "需要回答：使用哪套方案？",
+    });
+
+    const askMany = {
+      hookEventName: "PreToolUse",
+      toolCall: {
+        name: "ask_question",
+        args: { questions: [{ question: "第一题" }, { question: "第二题" }] },
+      },
+      lastUserInput: "合成测试 <&>",
+    };
+    assert.deepEqual(preview(askMany), {
+      title: "合成测试 <&>",
+      body: "需要回答（2 题）：第一题",
+    });
+
+    const askFallback = {
       hookEventName: "PreToolUse",
       toolCall: { name: "ask_question", args: { questions: [{}, {}] } },
       lastUserInput: "合成测试 <&>",
     };
-    assert.deepEqual(preview(ask), {
+    assert.deepEqual(preview(askFallback), {
       title: "合成测试 <&>",
-      body: "请回答 2 个问题以继续。",
+      body: "需要回答 2 个问题。",
     });
-    assert.equal(preview(ask, "\uFEFF").title, ask.lastUserInput);
+    assert.equal(preview(askFallback, "\uFEFF").title, askFallback.lastUserInput);
     assert.equal(
-      preview({ ...ask, rootConversationId: "parent", conversationId: "child" }),
+      preview({ ...askFallback, rootConversationId: "parent", conversationId: "child" }),
       null,
     );
 
     const decision = JSON.parse(
       run(process.execPath, [entry], {
-        input: JSON.stringify(ask),
+        input: JSON.stringify(askOne),
         env: { ...process.env, AGY_SUPPRESS_NOTIFICATIONS: "1" },
       }),
     );

@@ -22,7 +22,6 @@ const powershell = [
   "RemoteSigned",
   "-File",
 ];
-const writeTools = new Set(["write_file", "replace_file_content", "multi_replace_file_content"]);
 const completed = new Set([
   undefined,
   null,
@@ -79,6 +78,18 @@ function excerpt(value, limit) {
     : chars.join("");
 }
 
+function questionBody(questions) {
+  const list = Array.isArray(questions) ? questions : [];
+  const count = Math.max(1, list.length);
+  const first = plain(
+    list.find((q) => typeof q?.question === "string" && q.question.trim())?.question,
+  );
+  if (first) {
+    return count > 1 ? `需要回答（${count} 题）：${first}` : `需要回答：${first}`;
+  }
+  return `需要回答 ${count} 个问题。`;
+}
+
 function userText(value) {
   if (typeof value !== "string") return "";
   return (value.split("<USER_REQUEST>")[1] ?? value)
@@ -126,32 +137,15 @@ function session(id) {
   return { title, child };
 }
 
-function planWrite(call, artifact) {
-  if (!artifact || !writeTools.has(call?.name)) return false;
-  let meta = call.args?.ArtifactMetadata;
-  let file = call.args?.Path || call.args?.TargetFile;
-  try {
-    if (typeof meta === "string") meta = JSON.parse(meta);
-    if (typeof file === "string" && file.startsWith('"')) file = JSON.parse(file);
-  } catch {
-    return false;
-  }
-  if (meta?.RequestFeedback !== true || meta?.UserFacing !== true || typeof file !== "string") {
-    return false;
-  }
-  return path.relative(path.join(artifact, "implementation_plan.md"), file) === "";
-}
-
-async function transcript(file, artifact) {
+async function transcript(file) {
   let first = "";
   let latest = "";
   let reply = "";
-  let plan = false;
   if (typeof file === "string" && file) {
     try {
       const stream = fs.createReadStream(file, { encoding: "utf8" });
       for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
-        if (!/"(?:USER_INPUT|PLANNER_RESPONSE|ERROR)"/.test(line)) continue;
+        if (!/"(?:USER_INPUT|PLANNER_RESPONSE)"/.test(line)) continue;
         let row;
         try {
           row = JSON.parse(line);
@@ -162,72 +156,18 @@ async function transcript(file, artifact) {
           latest = userText(row.content);
           first ||= latest;
           reply = "";
-          plan = false;
         } else if (row?.type === "PLANNER_RESPONSE") {
           const calls = row.tool_calls || [];
           reply = !calls.length && (!row.status || row.status === "DONE") ? row.content || "" : "";
-          if (calls.length) plan = calls.some((call) => planWrite(call, artifact));
-        } else if (row?.status === "ERROR") {
-          plan = false;
         }
       }
     } catch {}
   }
-  return { first, latest, reply, plan };
+  return { first, latest, reply };
 }
 
 function winScript() {
   return path.join(pluginRoot, "windows", "notify.ps1");
-}
-
-function agyArgs() {
-  if (win) {
-    const result = spawnSync(
-      "powershell.exe",
-      [...powershell, winScript(), "-ReviewProcess"],
-      { encoding: "utf8", windowsHide: true, timeout: 4000 },
-    );
-    return result.stdout?.trim() || "";
-  }
-  let pid = process.ppid;
-  for (let i = 0; i < 8 && pid > 1; i++) {
-    const row = spawnSync("/bin/ps", ["-ww", "-p", String(pid), "-o", "ppid=,tty=,ucomm=,args="], {
-      encoding: "utf8",
-      timeout: 500,
-    }).stdout;
-    const m = row?.trim().match(/^(\d+)\s+(\S+)\s+(\S+)\s+(.+)$/);
-    if (!m) break;
-    if (path.basename(m[3]) === "agy") return m[2] === "??" ? "" : m[4];
-    pid = Number(m[1]);
-  }
-  return "";
-}
-
-function interactiveReview() {
-  const args = agyArgs();
-  if (!args || /(?:^|\s)(?:-p|--print|--prompt|acp)(?:[=\s]|$)/.test(args)) return false;
-  const override = args.match(/(?:^|\s)--settings[=\s]+(.+)/);
-  try {
-    if (override) {
-      const raw = override[1].replace(/\\"/g, '"');
-      const policy = raw.match(/^['"]?\{.*?"artifactReviewPolicy"\s*:\s*"([^"]+)"/);
-      if (policy) return policy[1] !== "always-proceed";
-      if (!/^['"]?\{/.test(raw)) {
-        const file = raw.match(/^(?:"([^"]+)"|'([^']+)'|(\S+))/);
-        const settings = JSON.parse(fs.readFileSync(file[1] || file[2] || file[3], "utf8"));
-        if ("artifactReviewPolicy" in settings) {
-          return settings.artifactReviewPolicy !== "always-proceed";
-        }
-      }
-    }
-    return (
-      JSON.parse(
-        fs.readFileSync(path.join(stateDir(), "settings.json"), "utf8").replace(/^\uFEFF/, ""),
-      ).artifactReviewPolicy !== "always-proceed"
-    );
-  } catch (err) {
-    return !override && err.code === "ENOENT";
-  }
 }
 
 function failure(error, fallback) {
@@ -262,19 +202,7 @@ function failure(error, fallback) {
 export async function notification(event) {
   const kind = event?.hookEventName;
   const reason = event?.terminationReason;
-  const artifact = event?.artifactDirectoryPath;
   if (event?.rootConversationId && event.rootConversationId !== event.conversationId) return null;
-  if (kind === "PostToolUse") {
-    if (
-      event.error ||
-      !planWrite(event.toolCall, artifact) ||
-      session(event.conversationId).child ||
-      !interactiveReview()
-    ) {
-      return null;
-    }
-    return { title: "计划审批", body: "需要批准。" };
-  }
   if (kind === "Stop") {
     if (event.fullyIdle === false || (!completed.has(reason) && !limits.has(reason))) return null;
   } else if (kind !== "PreToolUse" || event.toolCall?.name !== "ask_question") {
@@ -284,7 +212,7 @@ export async function notification(event) {
   if (info.child) return null;
   const prompt = userText(event.lastUserInput);
   const needReply = kind === "Stop" && completed.has(reason);
-  const history = needReply || !info.title ? await transcript(event.transcriptPath, artifact) : {};
+  const history = needReply || !info.title ? await transcript(event.transcriptPath) : {};
   const project = path.basename(event.cwd || event.workspacePaths?.[0] || "");
   const title = excerpt(
     info.title || history.first || prompt || project || (kind === "Stop" ? "会话回复" : "需要你的输入"),
@@ -292,16 +220,11 @@ export async function notification(event) {
   );
   let body;
   if (kind === "PreToolUse") {
-    const questions = event.toolCall.args?.questions;
-    body = "请回答 " + (Array.isArray(questions) ? Math.max(questions.length, 1) : 1) + " 个问题以继续。";
+    body = questionBody(event.toolCall.args?.questions);
   } else if (limits.has(reason)) {
     body = failure(event.error, limits.get(reason));
   } else {
-    if (
-      event.continuationActive ||
-      (prompt && history.latest && prompt !== history.latest) ||
-      (history.plan && interactiveReview())
-    ) {
+    if (event.continuationActive || (prompt && history.latest && prompt !== history.latest)) {
       return null;
     }
     body = history.reply;

@@ -12,10 +12,7 @@ export function plain(value) {
     .replace(/\*\*(\S(?:.*?\S)?)\*\*/g, "$1")
     .replace(/(?<![\w\x60])__(\S(?:.*?\S)?)__(?![\w\x60])/g, "$1")
     .replace(/(\x60+)(.+?)\1/g, "$2")
-    .replace(
-      /\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{12,}/g,
-      "[已隐藏]",
-    )
+    .replace(/\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{12,}/g, "[已隐藏]")
     .replace(/\b(Bearer)\s+[\w.+/=-]{12,}/gi, "$1 [已隐藏]")
     .replace(
       /([?&](?:access_token|api[_-]?key|token|signature|x-amz-signature)=)[^&#\s]+/gi,
@@ -28,30 +25,41 @@ export function plain(value) {
     .replace(/\s+/g, " ")
     .trim();
 }
+
 function excerpt(s, limit) {
   const points = Array.from(s);
   return points.length > limit
-    ? points
-        .slice(0, limit - 1)
-        .join("")
-        .trimEnd() + "…"
+    ? points.slice(0, limit - 1).join("").trimEnd() + "…"
     : s;
 }
+
+function questionBody(questions) {
+  const list = Array.isArray(questions) ? questions : [];
+  const count = Math.max(1, list.length);
+  const first = plain(
+    list.find((q) => typeof q?.question === "string" && q.question.trim())?.question,
+  );
+  if (first) {
+    return count > 1 ? `需要回答（${count} 题）：${first}` : `需要回答：${first}`;
+  }
+  return `需要回答 ${count} 个问题。`;
+}
+
 async function transcript(event) {
   const state = {
     custom: "",
     automatic: "",
     prompt: "",
     interrupted: false,
-    unfinished: false,
   };
   const file = event.transcript_path;
   if (
     !event.session_id ||
     typeof file !== "string" ||
     path.basename(file) !== event.session_id + ".jsonl"
-  )
+  ) {
     return state;
+  }
   try {
     const stream = fs.createReadStream(file, { encoding: "utf8" });
     for await (const line of createInterface({
@@ -64,12 +72,9 @@ async function transcript(event) {
       } catch {
         continue;
       }
-      if (
-        !row ||
-        row.isSidechain ||
-        (row.sessionId && row.sessionId !== event.session_id)
-      )
+      if (!row || row.isSidechain || (row.sessionId && row.sessionId !== event.session_id)) {
         continue;
+      }
       const content = row.message?.content;
       if (row.type === "custom-title") state.custom = plain(row.customTitle);
       if (row.type === "ai-title") state.automatic = plain(row.aiTitle);
@@ -79,11 +84,9 @@ async function transcript(event) {
         !row.isCompactSummary &&
         !("toolUseResult" in row)
       ) {
-        if (
-          Array.isArray(content) &&
-          content.some((p) => p?.type === "tool_result")
-        )
+        if (Array.isArray(content) && content.some((p) => p?.type === "tool_result")) {
           continue;
+        }
         const value =
           typeof content === "string"
             ? content
@@ -97,22 +100,17 @@ async function transcript(event) {
           .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
           .trim();
         state.interrupted = prompt.startsWith("[Request interrupted");
-        if (!state.interrupted && !prompt.startsWith("<") && !state.prompt)
+        if (!state.interrupted && !prompt.startsWith("<") && !state.prompt) {
           state.prompt = plain(prompt);
-      }
-      if (row.type === "assistant" && Array.isArray(content))
-        for (const part of content) {
-          if (part?.type === "tool_use" && part.name === "TodoWrite")
-            state.unfinished =
-              Array.isArray(part.input?.todos) &&
-              part.input.todos.some((t) => t?.status !== "completed");
         }
+      }
     }
   } catch (e) {
     if (!["ENOENT", "EACCES", "EISDIR"].includes(e.code)) throw e;
   }
   return state;
 }
+
 const errors = {
   rate_limit: "API 请求受到限流。",
   authentication_failed: "API 身份验证失败。",
@@ -126,21 +124,22 @@ const errors = {
   cloud_credential_error: "云服务凭据出错。",
   unknown: "API 请求失败，服务端未提供原因。",
 };
+
 function errorText(value) {
   let text =
-    typeof value === "string"
-      ? value.trim().replace(/^API Error\s*:\s*/i, "")
-      : "";
+    typeof value === "string" ? value.trim().replace(/^API Error\s*:\s*/i, "") : "";
   const start = text.indexOf("{");
-  if (start >= 0)
+  if (start >= 0) {
     try {
-      const json = JSON.parse(text.slice(start)),
-        reason = json.error?.message ?? json.message ?? json.error;
-      if (typeof reason === "string")
+      const json = JSON.parse(text.slice(start));
+      const reason = json.error?.message ?? json.message ?? json.error;
+      if (typeof reason === "string") {
         text = [text.slice(0, start).replace(/[\s:·-]+$/, ""), reason]
           .filter(Boolean)
           .join(" · ");
+      }
     } catch {}
+  }
   const known = {
     "too many requests": "请求频率超限",
     "rate limit reached": "请求频率超限",
@@ -149,24 +148,26 @@ function errorText(value) {
     "service unavailable": "服务暂时不可用",
     "bad gateway": "网关错误",
   };
-  const match = plain(text).match(
-    /^(?:(?:HTTP\s+)?([45]\d\d)\s*[:·-]?\s*)?(.+?)\.?$/i,
-  );
+  const match = plain(text).match(/^(?:(?:HTTP\s+)?([45]\d\d)\s*[:·-]?\s*)?(.+?)\.?$/i);
   return match && known[match[2].toLowerCase()]
-    ? (match[1] ? "HTTP " + match[1] + " · " : "") +
-        known[match[2].toLowerCase()]
+    ? (match[1] ? "HTTP " + match[1] + " · " : "") + known[match[2].toLowerCase()]
     : plain(text);
 }
+
 export async function notice(event, env = process.env) {
   if (
     !event ||
     event.agent_id ||
     env.CLAUDE_SUPPRESS_NOTIFICATIONS === "1" ||
     env.KIMI_AUTO_SUPPRESS_NOTIFICATIONS === "1"
-  )
+  ) {
     return null;
+  }
+
   const name = event.hook_event_name;
-  let title, body;
+  let fallbackTitle = "会话回复";
+  let body = "";
+
   if (name === "Notification") {
     const kind = event.notification_type;
     const message = plain(event.message);
@@ -176,67 +177,58 @@ export async function notice(event, env = process.env) {
         !/^Claude(?: Code)? needs your permission to use ExitPlanMode(?:\s*[:：].*)?$/i.test(
           message,
         )
-      )
+      ) {
         return null;
-      title = "计划审批";
-      body = "需要批准。";
-    } else if (
-      ["elicitation_dialog", "elicitation_url_dialog"].includes(kind)
-    ) {
+      }
+      fallbackTitle = "计划审批";
+      body = "计划已就绪，需要批准。";
+    } else if (kind === "elicitation_dialog" || kind === "elicitation_url_dialog") {
       const url = kind === "elicitation_url_dialog";
-      title = url ? "MCP 确认" : "MCP 表单";
-      body =
+      fallbackTitle = url ? "MCP 确认" : "MCP 表单";
+      const specific =
         message &&
-        ![
-          "Claude Code needs your input",
-          "An MCP server needs your input",
-        ].includes(message)
+        !["Claude Code needs your input", "An MCP server needs your input"].includes(message)
           ? message
-          : url
-            ? "请打开终端给出的链接，在浏览器中确认。"
-            : "请填写 MCP 服务请求的表单。";
-    } else return null;
-  } else {
-    if (
-      !["Stop", "StopFailure", "PreToolUse"].includes(name) ||
-      (name === "PreToolUse" && event.tool_name !== "AskUserQuestion")
-    )
+          : "";
+      body = url
+        ? "MCP 确认：" + (specific || "请打开终端给出的链接，在浏览器中确认。")
+        : "MCP 表单：" + (specific || "请填写服务请求的表单。");
+    } else {
       return null;
-    const state = await transcript(event);
-    title =
-      state.custom ||
-      state.automatic ||
-      state.prompt ||
-      plain(path.basename(event.cwd || "")) ||
-      (name === "PreToolUse" ? "需要你的输入" : "会话回复");
-    if (name === "Stop") {
-      body = plain(event.last_assistant_message);
-      if (!body || state.interrupted || state.unfinished) return null;
-    } else if (name === "StopFailure") {
-      const details = errorText(event.error_details),
-        reply = errorText(event.last_assistant_message);
-      body =
-        details && reply
-          ? reply.toLowerCase().includes(details.toLowerCase())
-            ? reply
-            : details.toLowerCase().includes(reply.toLowerCase())
-              ? details
-              : details + " · " + reply
-          : details ||
-            reply ||
-            errors[event.error] ||
-            plain(event.error) ||
-            errors.unknown;
-    } else
-      body =
-        "请回答 " +
-        Math.max(
-          1,
-          Array.isArray(event.tool_input?.questions)
-            ? event.tool_input.questions.length
-            : 0,
-        ) +
-        " 个问题以继续。";
+    }
+  } else if (
+    !["Stop", "StopFailure", "PreToolUse"].includes(name) ||
+    (name === "PreToolUse" && event.tool_name !== "AskUserQuestion")
+  ) {
+    return null;
   }
-  return { title: excerpt(title, 80), body: excerpt(body, 240) };
+
+  const state = await transcript(event);
+  const title =
+    state.custom ||
+    state.automatic ||
+    state.prompt ||
+    plain(path.basename(event.cwd || "")) ||
+    (name === "PreToolUse" ? "需要你的输入" : fallbackTitle);
+
+  if (name === "Stop") {
+    body = plain(event.last_assistant_message);
+    if (!body || state.interrupted) return null;
+  } else if (name === "StopFailure") {
+    const details = errorText(event.error_details);
+    const reply = errorText(event.last_assistant_message);
+    body =
+      details && reply
+        ? reply.toLowerCase().includes(details.toLowerCase())
+          ? reply
+          : details.toLowerCase().includes(reply.toLowerCase())
+            ? details
+            : details + " · " + reply
+        : details || reply || errors[event.error] || plain(event.error) || errors.unknown;
+  } else if (name === "PreToolUse") {
+    body = questionBody(event.tool_input?.questions);
+  }
+
+  body = excerpt(plain(body), 240);
+  return body ? { title: excerpt(title, 80), body } : null;
 }

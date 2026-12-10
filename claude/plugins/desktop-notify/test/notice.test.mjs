@@ -16,36 +16,83 @@ function run(bin, args, options = {}) {
 }
 
 describe("Claude desktop-notify", () => {
-  test("结束、提问、审批与失败事件", async () => {
-    assert.equal(
-      (
-        await notice({
-          hook_event_name: "Stop",
-          cwd: "/example",
-          last_assistant_message: "**完成**",
-        })
-      ).body,
-      "完成",
+  test("结束、提问、计划审批、MCP 与失败事件", async () => {
+    assert.deepEqual(
+      await notice({
+        hook_event_name: "Stop",
+        cwd: "/example",
+        last_assistant_message: "**完成**",
+      }),
+      { title: "example", body: "完成" },
     );
-    assert.match(
-      (
-        await notice({
-          hook_event_name: "PreToolUse",
-          tool_name: "AskUserQuestion",
-          tool_input: { questions: [{}, {}] },
-        })
-      ).body,
-      /2/,
+    assert.deepEqual(
+      await notice({
+        hook_event_name: "PreToolUse",
+        cwd: "/example",
+        tool_name: "AskUserQuestion",
+        tool_input: { questions: [{ question: "选择哪个方案？" }] },
+      }),
+      { title: "example", body: "需要回答：选择哪个方案？" },
+    );
+    assert.deepEqual(
+      await notice({
+        hook_event_name: "PreToolUse",
+        cwd: "/example",
+        tool_name: "AskUserQuestion",
+        tool_input: { questions: [{ question: "第一题" }, { question: "第二题" }] },
+      }),
+      { title: "example", body: "需要回答（2 题）：第一题" },
+    );
+    assert.deepEqual(
+      await notice({
+        hook_event_name: "PreToolUse",
+        tool_name: "AskUserQuestion",
+        tool_input: { questions: [{}, {}] },
+      }),
+      { title: "需要你的输入", body: "需要回答 2 个问题。" },
+    );
+    assert.deepEqual(
+      await notice({
+        hook_event_name: "Notification",
+        cwd: "/example",
+        notification_type: "permission_prompt",
+        message: "Claude Code needs your approval for the plan",
+      }),
+      { title: "example", body: "计划已就绪，需要批准。" },
+    );
+    assert.deepEqual(
+      await notice({
+        hook_event_name: "Notification",
+        notification_type: "permission_prompt",
+        message: "Claude Code needs your approval for the plan",
+      }),
+      { title: "计划审批", body: "计划已就绪，需要批准。" },
     );
     assert.equal(
-      (
-        await notice({
-          hook_event_name: "Notification",
-          notification_type: "permission_prompt",
-          message: "Claude Code needs your approval for the plan",
-        })
-      ).title,
-      "计划审批",
+      await notice({
+        hook_event_name: "Notification",
+        notification_type: "permission_prompt",
+        message: "Claude Code needs your permission to use Bash",
+      }),
+      null,
+    );
+    assert.deepEqual(
+      await notice({
+        hook_event_name: "Notification",
+        cwd: "/example",
+        notification_type: "elicitation_dialog",
+        message: "An MCP server needs your input",
+      }),
+      { title: "example", body: "MCP 表单：请填写服务请求的表单。" },
+    );
+    assert.deepEqual(
+      await notice({
+        hook_event_name: "Notification",
+        cwd: "/example",
+        notification_type: "elicitation_url_dialog",
+        message: "请完成 OAuth 授权",
+      }),
+      { title: "example", body: "MCP 确认：请完成 OAuth 授权" },
     );
     assert.equal(
       (
@@ -65,7 +112,7 @@ describe("Claude desktop-notify", () => {
     assert.equal(await notice(event, { CLAUDE_SUPPRESS_NOTIFICATIONS: "1" }), null);
   });
 
-  test("自动标题、手动标题、中断与未完成任务", async () => {
+  test("自动标题、手动标题、中断过滤与未完成待办放行", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-notify-test-"));
     try {
       const file = path.join(dir, "session.jsonl");
@@ -80,6 +127,18 @@ describe("Claude desktop-notify", () => {
       assert.equal((await notice(event)).title, "自动标题");
       add({ type: "custom-title", customTitle: "项目" });
       assert.equal((await notice(event)).title, "项目");
+      assert.equal(
+        (
+          await notice({
+            hook_event_name: "Notification",
+            session_id: "session",
+            transcript_path: file,
+            notification_type: "permission_prompt",
+            message: "Claude Code needs your approval for the plan",
+          })
+        ).title,
+        "项目",
+      );
       add({
         type: "user",
         message: { content: "[Request interrupted by user]" },
@@ -98,7 +157,7 @@ describe("Claude desktop-notify", () => {
           ],
         },
       });
-      assert.equal(await notice(event), null);
+      assert.deepEqual(await notice(event), { title: "项目", body: "done" });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

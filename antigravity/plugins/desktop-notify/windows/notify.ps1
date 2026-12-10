@@ -1,4 +1,4 @@
-param([switch]$Register, [switch]$ReviewProcess, [switch]$Preview, [string]$Icon)
+param([switch]$Register, [switch]$Preview, [string]$Icon)
 $ErrorActionPreference = 'Stop'
 $app = 'AntigravityCLI.DesktopNotify'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
@@ -7,15 +7,6 @@ if ($Register) {
     $null = New-Item -Path $key -Force
     $null = New-ItemProperty -Path $key -Name DisplayName -Value 'Antigravity CLI' -PropertyType String -Force
     $null = New-ItemProperty -Path $key -Name IconUri -Value $Icon -PropertyType String -Force
-    return
-}
-if ($ReviewProcess) {
-    $id = $PID
-    for ($i = 0; $i -lt 9 -and $id; $i++) {
-        $p = Get-CimInstance Win32_Process -Filter "ProcessId = $id"
-        if ($p.Name -ieq 'agy.exe') { [Console]::Write($p.CommandLine); return }
-        $id = $p.ParentProcessId
-    }
     return
 }
 $reader = New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
