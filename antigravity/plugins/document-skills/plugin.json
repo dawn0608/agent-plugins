@@ -1,6 +1,11 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "document-skills",
-  "version": "1.0.0",
   "displayName": "Document Skills",
-  "description": "Word、PDF、PowerPoint、Excel 技能"
+  "version": "1.0.0",
+  "description": "Word、PDF、PowerPoint、Excel 文档处理技能",
+  "author": {
+    "name": "Dawn"
+  },
+  "license": "MIT"
 }

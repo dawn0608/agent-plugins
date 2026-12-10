@@ -1,27 +1,24 @@
 # agent-plugins
 
-三个独立维护的工具块。选择正在使用的工具，在当前用户的终端运行对应安装命令。再次运行可更新。
+面向 **Claude Code**、**Antigravity CLI** 与 **DeepSeek Harness** 的个人插件单仓库。直接将本仓库链接交给对应 AI 工具，按各自目录下的 `README.md` 即可自动完成安装、更新或卸载。
 
-| 工具 | 插件 |
-| --- | --- |
-| [Claude Code](claude/README.md) | footer-status、桌面通知、Word / PDF / PowerPoint / Excel 技能 |
-| [Antigravity CLI](antigravity/README.md) | 状态栏与桌面通知、文档技能 |
-| [DeepSeek Harness](deepseek/README.md) | 费用概览、MCP 管理、技能管理 |
+## 插件清单
 
-### macOS
+全仓插件统一采用两词小写 `kebab-case` 命名，Claude Code 与 Antigravity CLI 保持完全一致的三插件目录结构：
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/dawn0608/agent-plugins/main/claude/install.sh | bash
-curl -fsSL https://raw.githubusercontent.com/dawn0608/agent-plugins/main/antigravity/install.sh | bash
-curl -fsSL https://raw.githubusercontent.com/dawn0608/agent-plugins/main/deepseek/install.sh | bash
-```
+| 工具块 | 插件 | 说明 | 安装指引 |
+| --- | --- | --- | --- |
+| `claude/` | `status-bar`、`desktop-notify`、`document-skills` | 底部状态栏、桌面通知、文档处理技能（市场名 `dawn-plugins`） | [claude/README.md](claude/README.md) |
+| `antigravity/` | `status-bar`、`desktop-notify`、`document-skills` | 底部状态栏、原生插件桌面通知、文档处理技能 | [antigravity/README.md](antigravity/README.md) |
+| `deepseek/` | `cost-overview`、`mcp-manager`、`skill-manager` | 费用概览、MCP 管理、技能管理（`@dawn0608/dsh-*`） | [deepseek/README.md](deepseek/README.md) |
 
-### Windows PowerShell
+## 环境要求
 
-```powershell
-& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/dawn0608/agent-plugins/main/claude/install.ps1')))
-& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/dawn0608/agent-plugins/main/antigravity/install.ps1')))
-& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/dawn0608/agent-plugins/main/deepseek/install.ps1')))
-```
+- **运行时**：Node.js `>= 22.5`（推荐 Node 24）。所有插件以纯源码或标准 npm 包运行，无需预编译打包运行时。
+- **平台支持**：macOS 与 Windows。
+  - macOS 本地编译极小原生助手（通知 App / `copy-notice`）需要 Xcode Command Line Tools（`clang` / `clang++`）。
+  - Windows 直接使用系统内置 PowerShell 与 `.NET Framework csc.exe`。
 
-源码采用 [MIT](LICENSE)。第三方资源见 [来源与许可](THIRD_PARTY_NOTICES.md)。
+## 许可
+
+源码采用 [MIT](LICENSE)。第三方组件与品牌标识声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

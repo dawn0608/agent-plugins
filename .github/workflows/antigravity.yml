@@ -31,19 +31,13 @@ jobs:
       matrix:
         include:
           - os: macos-26
-            asset: macos-arm64
           - os: macos-15-intel
-            asset: macos-x64
           - os: windows-2025
-            asset: windows-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -58,11 +52,8 @@ jobs:
         run: |
           & ([scriptblock]::Create((Invoke-RestMethod 'https://antigravity.google/cli/install.ps1')))
           "$env:LOCALAPPDATA\agy\bin" | Out-File -Encoding utf8 -Append $env:GITHUB_PATH
+      - run: agy plugin validate --strict antigravity/plugins/desktop-notify
       - run: agy plugin validate antigravity/plugins/document-skills
       - run: node scripts/sync-document-skills.mjs --block antigravity --check
-      - run: bun scripts/package.mjs v1.1.7
-        working-directory: antigravity/footer
-      - run: bun test/smoke.mjs
-        working-directory: antigravity/footer
-      - name: Verify isolated installation and uninstall
-        run: node antigravity/test-install.mjs antigravity/footer/dist
+      - run: node --test antigravity/plugins/desktop-notify/test/notice.test.mjs
+      - run: node --test antigravity/plugins/status-bar/test/status-bar.test.mjs

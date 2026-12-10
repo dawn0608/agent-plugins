@@ -1,0 +1,51 @@
+# desktop-notify
+
+Antigravity CLI 原生桌面通知插件（通过根目录 `hooks.json` 自动注册），支持 macOS（通知中心）与 Windows（原生 Toast）。
+
+## 通知事件
+
+| 事件 | 通知内容 |
+| --- | --- |
+| 一轮完成（`Stop`） | 会话标题与本轮最终回复摘要（过滤子会话、取消和中间回复，并遮盖常见凭据） |
+| 需要回答问题（`PreToolUse: ask_question`） | 会话标题与待回答问题数 |
+| 交互会话等待计划审批（`PostToolUse`） | “计划审批 / 需要批准。” |
+| 请求失败或达到上限（`Stop`） | 会话标题与失败原因 |
+
+## 安装与初始化
+
+1. 安装原生插件：
+
+```bash
+agy plugin install .
+```
+
+2. 初始化本机原生通知助手（macOS 编译 ~50 KB `Antigravity CLI.app` 到插件数据目录；Windows 注册 Toast AUMID 与图标）：
+
+```bash
+node scripts/setup.mjs
+```
+
+> 说明：如本机已安装兼容的 `~/Applications/Antigravity CLI.app`，macOS 会优先沿用它以保留自定义提示音。首次弹窗时请在系统设置中允许通知。
+
+## 配置与卸载
+
+- 临时静音：设置环境变量 `AGY_SUPPRESS_NOTIFICATIONS=1`。
+- 停用或卸载：
+
+```bash
+agy plugin disable desktop-notify
+# 彻底卸载：
+node scripts/setup.mjs --uninstall
+agy plugin uninstall desktop-notify
+```
+
+## 验证
+
+```bash
+agy plugin validate --strict .
+node --test test/notice.test.mjs
+```
+
+## 许可
+
+[MIT](LICENSE)

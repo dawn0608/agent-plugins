@@ -31,19 +31,13 @@ jobs:
       matrix:
         include:
           - os: macos-26
-            asset: macos-arm64
           - os: macos-15-intel
-            asset: macos-x64
           - os: windows-2025
-            asset: windows-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -51,12 +45,9 @@ jobs:
         shell: bash
         run: npm install -g @anthropic-ai/claude-code@2.1.332
       - run: claude plugin validate .
-      - run: claude plugin validate claude/plugins/notify
+      - run: claude plugin validate claude/plugins/status-bar
+      - run: claude plugin validate claude/plugins/desktop-notify
       - run: claude plugin validate claude/plugins/document-skills
-      - run: bun test
-        working-directory: claude/plugins/notify
+      - run: claude plugin test claude/plugins/status-bar
+      - run: node --test claude/plugins/desktop-notify/test/notice.test.mjs
       - run: node scripts/sync-document-skills.mjs --block claude --check
-      - run: bun scripts/package.mjs v0.1.1
-        working-directory: claude/plugins/notify
-      - name: Verify isolated installation and uninstall
-        run: node claude/test-install.mjs claude/plugins/notify/dist

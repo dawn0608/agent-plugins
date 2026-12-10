@@ -1,0 +1,4 @@
+{
+  "description": "status-bar hooks module",
+  "modules": ["./register.js"]
+}

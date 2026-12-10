@@ -1,30 +1,59 @@
-# Antigravity 插件
+# Antigravity CLI 插件
 
-## 一键安装、更新和卸载
+包含三个独立插件，与 `claude/plugins/` 保持完全对称的目录与命名：
 
-安装终端状态栏、桌面通知与四项文档技能。原生包适用于 macOS arm64 / x64 和 Windows x64。
+| 插件 | 类型 | 说明 |
+| --- | --- | --- |
+| [`status-bar`](plugins/status-bar/README.md) | 终端状态栏 + PTY 包装器 | 底部状态栏（模式、额度、目录、模型、推理强度、上下文进度条）与复制提示重排 |
+| [`desktop-notify`](plugins/desktop-notify/README.md) | 原生插件（`hooks.json`） | macOS / Windows 本机桌面通知 |
+| [`document-skills`](plugins/document-skills/README.md) | 原生插件（`skills/`） | Word / PDF / PowerPoint / Excel 文档处理技能 |
+
+## 运行前提
+
+- 已安装 Antigravity CLI（`agy`）
+- Node.js `>= 22.5`
+- macOS 编译原生助手需要 Xcode Command Line Tools（`clang` / `clang++`）；Windows 使用内置 `.NET Framework csc.exe` 与 PowerShell
+
+## 安装与更新（AI 工具执行步骤）
+
+克隆本仓库（或直接读取对应插件目录），在仓库 `antigravity/` 目录下按需执行：
+
+1. 安装 / 更新 `status-bar`（写入 `~/.gemini/antigravity-cli/status-bar/`、配置 `settings.json` 与 shell 入口）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dawn0608/agent-plugins/main/antigravity/install.sh | bash
+node plugins/status-bar/scripts/setup.mjs
 ```
 
-```powershell
-& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/dawn0608/agent-plugins/main/antigravity/install.ps1')))
+2. 安装 / 更新 `desktop-notify`（原生插件注册 `hooks.json` + 初始化本机通知助手）：
+
+```bash
+agy plugin install ./plugins/desktop-notify
+node plugins/desktop-notify/scripts/setup.mjs
 ```
 
-在源码的 `antigravity/` 目录也可以运行 `bash install.sh` 或 `.\install.ps1`。在线获取源码使用 Git。重复运行会核对并更新当前用户的安装。切换前，安装器把受影响的配置保存到系统临时目录下的 `agent-plugins-switch`，打印恢复命令。回滚会恢复备份时的文件内容。
+3. 安装 / 更新 `document-skills`：
 
-诊断报告包含操作系统版本、Windows PowerShell 版本、GitHub 与 npm 的可达性，以及当前工具的安装状态。
+```bash
+agy plugin install ./plugins/document-skills
+```
 
-| 操作 | Bash | PowerShell |
-| --- | --- | --- |
-| 诊断 | `doctor --report` | `doctor -Report` |
-| 预览 | `--dry-run` | `-DryRun` |
-| 重新安装 | `--force` | `-Force` |
-| 指定仓库版本 | `--ref <tag>` | `-Ref <tag>` |
-| 离线安装 | `--offline <dir>` | `-Offline <dir>` |
-| 卸载 | `--uninstall` | `-Uninstall` |
+> 若从旧版 `agy-footer` 升级，安装 `desktop-notify` 后请从全局 `~/.gemini/config/hooks.json` 删除旧的 `agy-footer-notifications` 组，避免重复提醒；新开终端运行 `agy` 即可使用新版状态栏。设置 `AGY_SUPPRESS_NOTIFICATIONS=1` 可临时静音通知。
 
-离线时，将该版本的Antigravity 工具块源码放入离线目录，保持仓库相对路径。把对应架构的发布包及同名 .sha256 文件也放在离线目录根部。
+## 卸载
 
-[状态栏、通知、离线原生包以及两台电脑间的源码同步](footer/README.md)
+```bash
+node plugins/status-bar/scripts/setup.mjs --uninstall
+node plugins/desktop-notify/scripts/setup.mjs --uninstall
+agy plugin uninstall desktop-notify
+agy plugin uninstall document-skills
+```
+
+## 验证
+
+```bash
+agy plugin validate --strict plugins/desktop-notify
+agy plugin validate plugins/document-skills
+node --test plugins/desktop-notify/test/notice.test.mjs
+node --test plugins/status-bar/test/status-bar.test.mjs
+node ../scripts/sync-document-skills.mjs --block antigravity --check
+```

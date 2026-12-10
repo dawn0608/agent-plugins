@@ -6,9 +6,12 @@ node_modules/
 .pnpm-store/
 *.tgz
 
-# 插件构建产物（由 npm run build 生成）
-plugins/*/lib/
-templates/plugin/lib/
+# 插件构建产物
+**/plugins/*/lib/
+**/templates/plugin/lib/
+**/.claude-plugin/types/
+**/build/
+**/dist/
 
 # 本地环境与凭据；允许提交公开配置示例
 .env
@@ -18,9 +21,3 @@ templates/plugin/lib/
 
 # 本地日志
 *.log
-**/.claude-plugin/types/
-**/build/
-**/dist/
-**/plugins/*/lib/
-**/templates/plugin/lib/
-.*.bun-build

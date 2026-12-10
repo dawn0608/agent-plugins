@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const entry = path.join(pluginRoot, "src", "entry.mjs");
+
+function run(bin, args, options = {}) {
+  const r = spawnSync(bin, args, { encoding: "utf8", timeout: 60000, ...options });
+  assert.equal(r.status, 0, [r.error, r.stdout, r.stderr].filter(Boolean).join("\n"));
+  return r.stdout;
+}
+
+function preview(event, rawPrefix = "") {
+  const out = run(process.execPath, [entry, "--preview"], {
+    input: rawPrefix + JSON.stringify(event),
+  });
+  return JSON.parse(out);
+}
+
+describe("Antigravity desktop-notify", () => {
+  test("提问、回复摘要、错误原因与过滤规则", () => {
+    const ask = {
+      hookEventName: "PreToolUse",
+      toolCall: { name: "ask_question", args: { questions: [{}, {}] } },
+      lastUserInput: "合成测试 <&>",
+    };
+    assert.deepEqual(preview(ask), {
+      title: "合成测试 <&>",
+      body: "请回答 2 个问题以继续。",
+    });
+    assert.equal(preview(ask, "\uFEFF").title, ask.lastUserInput);
+    assert.equal(
+      preview({ ...ask, rootConversationId: "parent", conversationId: "child" }),
+      null,
+    );
+
+    const decision = JSON.parse(
+      run(process.execPath, [entry], {
+        input: JSON.stringify(ask),
+        env: { ...process.env, AGY_SUPPRESS_NOTIFICATIONS: "1" },
+      }),
+    );
+    assert.deepEqual(decision, { decision: "allow" });
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-notify-test-"));
+    try {
+      const trace = path.join(dir, "fixture.jsonl");
+      fs.writeFileSync(
+        trace,
+        [
+          { type: "USER_INPUT", content: "测试主题" },
+          { type: "PLANNER_RESPONSE", status: "DONE", content: "**完成**。\napi_key=examplevalue" },
+        ]
+          .map(JSON.stringify)
+          .join("\n"),
+      );
+      const stop = {
+        hookEventName: "Stop",
+        fullyIdle: true,
+        terminationReason: "NO_TOOL_CALL",
+        transcriptPath: trace,
+      };
+      assert.deepEqual(preview(stop), {
+        title: "测试主题",
+        body: "完成。 api_key=[已隐藏]",
+      });
+      for (const change of [
+        { fullyIdle: false },
+        { lastUserInput: "另一次输入" },
+        { continuationActive: true },
+        { terminationReason: "USER_CANCELED" },
+      ]) {
+        assert.equal(preview({ ...stop, ...change }), null);
+      }
+      assert.equal(
+        preview({ ...stop, terminationReason: "ERROR", error: "HTTP 429 Too Many Requests" }).body,
+        "HTTP 429 · 请求频率超限",
+      );
+      assert.equal(preview({ ...stop, transcriptPath: path.join(dir, "missing") }), null);
+
+      const stopDecision = JSON.parse(
+        run(process.execPath, [entry], {
+          input: JSON.stringify(stop),
+          env: { ...process.env, AGY_SUPPRESS_NOTIFICATIONS: "1" },
+        }),
+      );
+      assert.deepEqual(stopDecision, {});
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("原生通知助手隔离安装与卸载", () => {
+    if (process.platform !== "darwin" && process.platform !== "win32") return;
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-notify-setup-"));
+    try {
+      run(process.execPath, [path.join(pluginRoot, "scripts", "setup.mjs"), "--data-dir", dataDir]);
+      if (process.platform === "darwin") {
+        const app = path.join(dataDir, "Antigravity CLI.app");
+        assert.ok(fs.existsSync(path.join(app, "Contents", "MacOS", "Notify")));
+        run("codesign", ["--verify", "--strict", app]);
+      } else {
+        const icon = path.join(dataDir, "antigravity.png");
+        assert.ok(fs.existsSync(icon));
+        const xml = run(
+          "powershell.exe",
+          [
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "RemoteSigned",
+            "-File",
+            path.join(pluginRoot, "windows", "notify.ps1"),
+            "-Preview",
+            "-Icon",
+            icon,
+          ],
+          { input: JSON.stringify({ title: "合成测试 <&>", body: "测试 🎉" }) },
+        );
+        assert.match(xml, /合成测试 &lt;&amp;&gt;/);
+        assert.match(xml, /测试 🎉/);
+      }
+      run(process.execPath, [
+        path.join(pluginRoot, "scripts", "setup.mjs"),
+        "--uninstall",
+        "--data-dir",
+        dataDir,
+      ]);
+      assert.ok(!fs.existsSync(path.join(dataDir, "Antigravity CLI.app")));
+      assert.ok(!fs.existsSync(path.join(dataDir, "antigravity.png")));
+    } finally {
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});

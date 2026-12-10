@@ -3,22 +3,22 @@
   "owner": {
     "name": "Dawn"
   },
+  "description": "Claude Code 状态栏、桌面通知与文档处理插件",
   "plugins": [
     {
-      "name": "footer-status",
-      "source": "./claude/plugins/footer-status",
-      "description": "Claude Code 提示行右侧状态栏"
+      "name": "status-bar",
+      "source": "./claude/plugins/status-bar",
+      "description": "提示行右侧状态栏（目录、模型、推理强度与上下文进度条）"
     },
     {
-      "name": "notify",
-      "source": "./claude/plugins/notify",
-      "description": "Claude Code 桌面通知"
+      "name": "desktop-notify",
+      "source": "./claude/plugins/desktop-notify",
+      "description": "本机桌面通知（回复完成、提问、计划审批、MCP 交互与失败）"
     },
     {
       "name": "document-skills",
       "source": "./claude/plugins/document-skills",
-      "description": "Word、PDF、PowerPoint、Excel 技能"
+      "description": "Word、PDF、PowerPoint、Excel 文档处理技能"
     }
-  ],
-  "description": "Claude Code 状态栏、桌面通知与文档技能"
+  ]
 }

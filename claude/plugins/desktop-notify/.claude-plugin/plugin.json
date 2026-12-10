@@ -1,0 +1,8 @@
+{
+  "name": "desktop-notify",
+  "version": "1.0.0",
+  "description": "Claude Code 桌面通知，在回复完成、提问、计划审批、MCP 交互或请求失败时推送本机系统通知",
+  "author": {
+    "name": "Dawn"
+  }
+}
