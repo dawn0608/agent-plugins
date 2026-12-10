@@ -27,7 +27,12 @@ jobs:
           version=${spec##*-v}
           test "$version" = "$(jq -r .version deepseek/plugins/$name/package.json)"
           pkg="@dawn0608/dsh-$name@$version"
-          archive=$(npm pack "$pkg" --ignore-scripts --silent)
+          for delay in 0 10 20 40 60 60 60 60 60 60; do
+            sleep "$delay"
+            if archive=$(npm pack "$pkg" --ignore-scripts --prefer-online --silent); then break; fi
+            echo "Waiting for the published npm archive: $pkg"
+          done
+          test -n "$archive" && test -s "$archive"
           expected=$(npm view "$pkg" dist.integrity)
           actual="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
           test "$expected" = "$actual"

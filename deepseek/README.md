@@ -24,6 +24,8 @@ curl -fsSL https://raw.githubusercontent.com/dawn0608/agent-plugins/main/deepsee
 
 在源码的 `deepseek/` 目录也可以运行 `bash install.sh` 或 `.\install.ps1`。在线获取源码使用 Git。重复运行会核对并更新当前用户的安装。切换前，安装器把受影响的配置保存到系统临时目录下的 `agent-plugins-switch`，打印恢复命令。回滚会恢复备份时的文件内容。
 
+诊断报告包含操作系统版本、Windows PowerShell 版本、GitHub 与 npm 的可达性，以及当前工具的安装状态。
+
 | 操作 | Bash | PowerShell |
 | --- | --- | --- |
 | 诊断 | `doctor --report` | `doctor -Report` |
@@ -81,10 +83,10 @@ npm run verify     # 插件构建、规范、测试，以及公共工具和模�
 ## 发布
 
 1. bump `plugins/<name>/package.json` 的版本。
-2. 在仓库根目录运行 `npm run verify`。
+2. 在 `deepseek/` 目录运行 `npm run verify`。
 3. `cd plugins/<name>` 后运行 `npm pack --dry-run` 核对内容，生成 `.tgz` 并在隔离 profile 验证；使用 `npm publish <包文件.tgz> --access public` 发布已验证的同一文件。
-4. 打 `deepseek-<name>-v<version>` tag 并创建 GitHub Release，附实际发布的 `.tgz` 与 `SHA256SUMS.txt`。同批插件使用同一源码提交，版本号分别维护；部分发布失败时仅补齐失败项。
-5. 同步根 README 插件表；在目标 profile 安装后，回到仓库根目录运行 `npm run check:profile -- <profile-dir>`。
+4. 用 `npm view` 核对版本、仓库目录和完整性摘要，等公开 tarball 可以下载后打 `deepseek-<name>-v<version>` tag 并创建 GitHub Release，附实际发布的 `.tgz` 与 `SHA256SUMS.txt`。同批插件使用同一源码提交，版本号分别维护；部分发布失败时仅补齐失败项。
+5. 同步根 README 插件表；在目标 profile 安装后，回到 `deepseek/` 运行 `npm run check:profile -- <profile-dir>`。
 
 ## 获取仓库
 

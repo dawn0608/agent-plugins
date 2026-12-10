@@ -14,6 +14,8 @@ curl -fsSL https://raw.githubusercontent.com/dawn0608/agent-plugins/main/antigra
 
 在源码的 `antigravity/` 目录也可以运行 `bash install.sh` 或 `.\install.ps1`。在线获取源码使用 Git。重复运行会核对并更新当前用户的安装。切换前，安装器把受影响的配置保存到系统临时目录下的 `agent-plugins-switch`，打印恢复命令。回滚会恢复备份时的文件内容。
 
+诊断报告包含操作系统版本、Windows PowerShell 版本、GitHub 与 npm 的可达性，以及当前工具的安装状态。
+
 | 操作 | Bash | PowerShell |
 | --- | --- | --- |
 | 诊断 | `doctor --report` | `doctor -Report` |
