@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 let DatabaseSync = null;
@@ -311,16 +311,22 @@ export async function notification(event) {
 }
 
 export function deliver(notice, dataDir = defaultDataDir()) {
-  let exe;
-  let args = [];
   if (win) {
     const dataIcon = path.join(dataDir, "antigravity.png");
     const icon = fs.existsSync(dataIcon)
       ? dataIcon
       : path.join(pluginRoot, "assets", "antigravity.png");
-    exe = "powershell.exe";
-    args = [...powershell, winScript(), "-Icon", icon];
-  } else if (process.platform === "darwin") {
+    return (
+      spawnSync("powershell.exe", [...powershell, winScript(), "-Icon", icon], {
+        input: JSON.stringify(notice),
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 7000,
+        stdio: ["pipe", "pipe", "pipe"],
+      }).status === 0
+    );
+  }
+  if (process.platform === "darwin") {
     // 优先沿用本机兼容的个人通知助手以保留自定义提示音。
     const legacy = path.join(os.homedir(), "Applications", "Antigravity CLI.app", "Contents");
     const helper = path.join(legacy, "MacOS", "Notify");
@@ -332,20 +338,20 @@ export function deliver(notice, dataDir = defaultDataDir()) {
           .readFileSync(path.join(legacy, "Info.plist"), "utf8")
           .includes("<string>local.dawn.antigravity-cli.notifier</string>");
     } catch {}
-    exe = personal
+    const exe = personal
       ? helper
       : path.join(dataDir, "Antigravity CLI.app", "Contents", "MacOS", "Notify");
     if (!fs.existsSync(exe)) return false;
-  } else {
-    return false;
+    // 脱离钩子进程异步投递，避免首次授权弹窗在超时中被强杀导致系统自动拒绝。
+    const child = spawn(exe, [], {
+      detached: true,
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    child.on("error", () => {});
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify(notice));
+    child.unref();
+    return true;
   }
-  return (
-    spawnSync(exe, args, {
-      input: JSON.stringify(notice),
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 7000,
-      stdio: ["pipe", "pipe", "pipe"],
-    }).status === 0
-  );
+  return false;
 }

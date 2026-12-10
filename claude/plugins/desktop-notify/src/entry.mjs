@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { notice } from "./notice.mjs";
 
@@ -17,25 +17,33 @@ try {
   if (preview) {
     console.log(JSON.stringify(result));
   } else if (result) {
-    let exe;
-    let args = [];
-    let input = result;
     if (process.platform === "win32") {
       const dataIcon = path.join(dataDir, "Claude.png");
       const icon = fs.existsSync(dataIcon)
         ? dataIcon
         : path.join(pluginRoot, "assets", "Claude.png");
-      exe = "powershell.exe";
-      args = [
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "RemoteSigned",
-        "-File",
-        path.join(pluginRoot, "windows", "notify.ps1"),
-        "-Icon",
-        icon,
-      ];
+      const sent = spawnSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-ExecutionPolicy",
+          "RemoteSigned",
+          "-File",
+          path.join(pluginRoot, "windows", "notify.ps1"),
+          "-Icon",
+          icon,
+        ],
+        {
+          input: JSON.stringify(result),
+          encoding: "utf8",
+          windowsHide: true,
+          timeout: 10000,
+        },
+      );
+      if (sent.status !== 0) {
+        console.error("Claude Code 通知未送达，请检查系统通知权限。");
+      }
     } else if (process.platform === "darwin") {
       const legacyContents = path.join(
         os.homedir(),
@@ -52,6 +60,8 @@ try {
             .readFileSync(path.join(legacyContents, "Info.plist"), "utf8")
             .includes("local.dawn.claudecode.notifier");
       } catch {}
+      let exe;
+      let input = result;
       if (useLegacy) {
         exe = legacyExe;
         input = { title: result.title, message: result.body };
@@ -64,18 +74,15 @@ try {
           process.exit(0);
         }
       }
-    } else {
-      process.exit(0);
-    }
-
-    const sent = spawnSync(exe, args, {
-      input: JSON.stringify(input),
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 10000,
-    });
-    if (sent.status !== 0) {
-      console.error("Claude Code 通知未送达，请检查系统通知权限。");
+      // 脱离钩子进程异步投递，避免首次授权弹窗在超时中被强杀导致系统自动拒绝。
+      const child = spawn(exe, [], {
+        detached: true,
+        stdio: ["pipe", "ignore", "ignore"],
+      });
+      child.on("error", () => {});
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify(input));
+      child.unref();
     }
   }
 } catch (err) {

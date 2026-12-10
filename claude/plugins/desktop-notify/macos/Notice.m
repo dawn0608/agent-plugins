@@ -11,7 +11,10 @@ int main(void) {
         UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
         [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
             completionHandler:^(BOOL granted, NSError *error) {
-                if (!granted || error) { puts("permission unavailable"); exit(1); }
+                if (!granted || error) {
+                    puts(error ? error.localizedDescription.UTF8String : "permission unavailable");
+                    exit(1);
+                }
                 UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
                 content.title = notice[@"title"];
                 content.body = notice[@"body"];
@@ -32,7 +35,7 @@ int main(void) {
                     puts(sendError ? "delivery failed" : "accepted"); exit(sendError ? 1 : 0);
                 }];
             }];
-        [[NSRunLoop currentRunLoop] run];
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:120.0]];
     }
     return 1;
 }
