@@ -2,8 +2,16 @@ name: Claude notify release
 on:
   push:
     tags: ['claude-notify-v*']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing Claude notify version tag to publish
+        required: true
+        type: string
 permissions:
   contents: read
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
 jobs:
   build:
     strategy:
@@ -20,6 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.RELEASE_TAG }}
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
@@ -32,9 +41,13 @@ jobs:
       - shell: bash
         working-directory: claude/plugins/notify
         run: |
-          version="${GITHUB_REF_NAME#claude-notify-}"
+          [[ "$RELEASE_TAG" =~ ^claude-notify-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version="${RELEASE_TAG#claude-notify-}"
           test "$version" = "v$(node -p "require('./.claude-plugin/plugin.json').version")"
-          bun scripts/package.mjs "$version"
+          echo "PACKAGE_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Package with the platform shell
+        working-directory: claude/plugins/notify
+        run: bun scripts/package.mjs ${{ env.PACKAGE_VERSION }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
@@ -47,6 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.RELEASE_TAG }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -55,8 +69,8 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sed "s/local ref=main /local ref=$GITHUB_REF_NAME /" claude/install.sh > dist/install.sh
-          sed "s/Ref = 'main'/Ref = '$GITHUB_REF_NAME'/" claude/install.ps1 > dist/install.ps1
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest=false --generate-notes
-          gh release view claude-notify-stable || gh release create claude-notify-stable --target "$GITHUB_SHA" --prerelease --latest=false --title "Claude notify stable installers" --notes "Current stable installers."
+          sed "s/local ref=main /local ref=$RELEASE_TAG /" claude/install.sh > dist/install.sh
+          sed "s/Ref = 'main'/Ref = '$RELEASE_TAG'/" claude/install.ps1 > dist/install.ps1
+          gh release create "$RELEASE_TAG" dist/* --verify-tag --latest=false --generate-notes
+          gh release view claude-notify-stable || gh release create claude-notify-stable --target "$(git rev-parse HEAD)" --prerelease --latest=false --title "Claude notify stable installers" --notes "Current stable installers."
           gh release upload claude-notify-stable dist/install.sh dist/install.ps1 --clobber

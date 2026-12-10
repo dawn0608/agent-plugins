@@ -4,6 +4,9 @@ on:
     tags: ['antigravity-footer-v*']
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: Existing Antigravity footer version tag to publish
+        type: string
       verify_latest_only:
         description: Check the current public Windows installer without rebuilding packages
         type: boolean
@@ -12,6 +15,8 @@ on:
 permissions:
   contents: read
 
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
 jobs:
   build:
     if: github.event_name != 'workflow_dispatch' || !inputs.verify_latest_only
@@ -31,15 +36,23 @@ jobs:
         working-directory: antigravity/footer
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
       - name: Package
         shell: bash
         run: |
-          version=${GITHUB_REF_NAME#antigravity-footer-}
-          [[ $GITHUB_REF_TYPE == tag ]] || version=v0.0.0
-          bun scripts/package.mjs "$version"
+          version=v0.0.0
+          if [[ "$RELEASE_TAG" != main ]]; then
+            [[ "$RELEASE_TAG" =~ ^antigravity-footer-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            version=${RELEASE_TAG#antigravity-footer-}
+          fi
+          echo "PACKAGE_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Package with the platform shell
+        run: bun scripts/package.mjs ${{ env.PACKAGE_VERSION }}
       - name: Test the published installation entry point
         run: bun test/smoke.mjs
       - if: matrix.asset == 'macos-x64'
@@ -49,7 +62,7 @@ jobs:
           name: ${{ matrix.asset }}
           path: antigravity/footer/dist/
   publish:
-    if: startsWith(github.ref, 'refs/tags/antigravity-footer-v')
+    if: startsWith(github.ref, 'refs/tags/antigravity-footer-v') || startsWith(inputs.release_tag, 'antigravity-footer-v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -62,10 +75,9 @@ jobs:
       - name: Publish verified assets
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           gh release create "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "agy-footer $RELEASE_TAG" --generate-notes --latest=false
-          gh release view antigravity-footer-stable --repo "$GITHUB_REPOSITORY" || gh release create antigravity-footer-stable --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "Antigravity footer stable installers" --notes "Current stable installers."
+          gh release view antigravity-footer-stable --repo "$GITHUB_REPOSITORY" || gh release create antigravity-footer-stable --repo "$GITHUB_REPOSITORY" --target "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" --prerelease --latest=false --title "Antigravity footer stable installers" --notes "Current stable installers."
           gh release upload antigravity-footer-stable dist/install.sh dist/install.ps1 --repo "$GITHUB_REPOSITORY" --clobber
   verify-public-windows:
     if: always() && (needs.publish.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.verify_latest_only))
