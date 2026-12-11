@@ -173,11 +173,12 @@ test('balanceColorFor and composeBalance apply thresholds and viewport widths', 
   expect(composeBalance({ balance, columns: 29 })).toEqual([])
 })
 
-test('SessionMode draws the DeepSeek balance before the context ring', async ($, on) => {
+test('SessionMode draws the balance after the effort and before the context ring', async ($, on) => {
   const requests: Array<{ url: string; auth?: string }> = []
   mock.env(on, {
     ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
     ANTHROPIC_AUTH_TOKEN: 'test-token',
+    CLAUDE_CODE_EFFORT_LEVEL: 'max',
   })
   on('http.fetch', ($, e) => {
     requests.push({ url: e.url, auth: e.init?.headers?.Authorization })
@@ -196,7 +197,7 @@ test('SessionMode draws the DeepSeek balance before the context ring', async ($,
   expect(await ui.find({ type: 'Text', text: /DeepSeek/ })).toBe(undefined)
   const texts = collectTexts(await ui.drawn())
   const amountAt = texts.indexOf('¥42.50')
-  expect(amountAt).toBeGreaterThanOrEqual(0)
+  expect(amountAt).toBeGreaterThan(texts.indexOf('max'))
   expect(texts.filter((text) => text.trim().endsWith('%')).at(-1)).toBe(' 13%')
   expect(texts.findIndex((text) => text.trim().endsWith('13%'))).toBeGreaterThan(amountAt)
   await ui.unmount()

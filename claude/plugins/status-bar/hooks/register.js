@@ -732,15 +732,16 @@ export function register(on) {
       columns: e.viewport?.columns ?? 120,
     })
 
-    // The balance sits with the model, before the effort and the context ring:
-    // the ring stays the row's last word, while a low balance keeps its color.
+    // The balance sits after the model and its effort, just before the context
+    // ring: `model ‧ effort` keeps its pairing, the two numeric readings sit
+    // together, and the ring stays the row's last word.
     const balanceRuns = composeBalance({
       balance: currentBalance,
       columns: e.viewport?.columns ?? 120,
       showLabel: false,
     })
     if (balanceRuns.length > 0) {
-      const at = parts.findIndex((part) => part.kind === 'effort' || part.kind === 'context')
+      const at = parts.findIndex((part) => part.kind === 'context')
       parts.splice(at === -1 ? parts.length : at, 0, {
         kind: 'balance',
         text: balanceRuns.map((run) => run.text).join(''),
