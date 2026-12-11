@@ -646,26 +646,22 @@ export function register(on) {
     return result
   })
 
+  // `tail` draws the balance at the end of the hint line the engine keeps, so
+  // it follows the mode text wherever that lands (its length changes with the
+  // mode, a running turn and the agents) instead of wrapping to a row below.
+  // The engine cuts the tail at the row's edge; the whole tail is dim.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
-    const { Box, Text } = $.ui.resolve(e)
-    const theirs = await next(e)
     requestBalanceRefresh($)
 
     const runs = composeBalance({
       balance: currentBalance,
       columns: e.viewport?.columns ?? 120,
     })
-    if (runs.length === 0) return theirs
+    if (runs.length === 0) return next(e)
 
-    const children = [theirs]
-    for (const run of runs) {
-      children.push(
-        run.color
-          ? Text({ color: run.color, children: [run.text] })
-          : Text({ dimColor: true, children: [run.text] }),
-      )
-    }
-    return Box({ flexDirection: 'row', children })
+    const balance = runs.map((run) => run.text).join('')
+    const tail = typeof e.props.tail === 'string' ? e.props.tail : ''
+    return next({ ...e, props: { ...e.props, tail: `${tail}  ${balance}` } })
   })
 
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
