@@ -113,14 +113,16 @@ export function balanceColorFor(balance) {
   return 'red'
 }
 
-export function composeBalance({ balance, columns }) {
+export function composeBalance({ balance, columns, showLabel = columns >= 50 }) {
   if (!balance || !Array.isArray(balance.wallets) || balance.wallets.length === 0) return []
   if (columns < 30) return []
   const selected = pickPrimaryWallets(balance.wallets)
   const amount = selected.map(formatWallet).join(' / ')
   const color = balanceColorFor(balance)
   const runs = []
-  if (columns >= 50) runs.push({ text: 'DeepSeek ', dimColor: true })
+  // The right-hand status names the model beside the amount, so it leaves the
+  // `DeepSeek ` label out and keeps only the colored figure.
+  if (showLabel) runs.push({ text: 'DeepSeek ', dimColor: true })
   runs.push({ text: amount, color })
   return runs
 }

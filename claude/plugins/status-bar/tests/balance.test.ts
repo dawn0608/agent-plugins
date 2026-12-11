@@ -9,27 +9,34 @@ import {
   resolveDeepSeekConfig,
 } from '../hooks/balance.js'
 
-const PROMPT_HINT = {
+const SESSION_MODE = {
   plugin: 'status-bar',
-  component: 'PromptHint',
-  props: { isDraft: false, isWorking: false, hint: '(shift+tab to cycle)' },
+  component: 'SessionMode',
+  props: { modes: [] as string[] },
   surface: 'terminal' as const,
   viewport: { columns: 120, rows: 40 },
 }
 
-// The engine draws `tail` itself; the test host keeps the props handed to it
-// and draws the line's text so `ui.find` can see what the tail adds.
-function watchPromptTail(on: any) {
-  const seen: Array<Record<string, any>> = []
-  on('ui.render', ($: any, e: any) => {
-    seen.push(e.props)
-    return {
-      type: 'Text',
-      props: { dimColor: true },
-      children: [`${e.props.hint ?? ''}${e.props.tail ?? ''}`],
-    }
-  })
-  return seen
+function stubSession(on: any, percent: number) {
+  on('session.model', () => ({ value: 'deepseek-flash[1m]' }))
+  on('session.usage', () => ({
+    value: {
+      startedAt: 0,
+      context: {
+        tokens: (percent / 100) * 400000,
+        window: 1000000,
+        breakdown: { rawMaxTokens: 400000, percentage: percent },
+      },
+      rateLimits: [],
+    },
+  }))
+}
+
+function collectTexts(node: any): string[] {
+  if (Array.isArray(node)) return node.flatMap(collectTexts)
+  if (typeof node === 'string') return [node]
+  if (!node || typeof node !== 'object') return []
+  return (node.children ?? []).flatMap(collectTexts)
 }
 
 function balanceResponse(total: string, currency = 'CNY', available = true) {
@@ -160,10 +167,13 @@ test('balanceColorFor and composeBalance apply thresholds and viewport widths', 
     { text: '¥42.50', color: 'green' },
   ])
   expect(composeBalance({ balance, columns: 40 })).toEqual([{ text: '¥42.50', color: 'green' }])
+  expect(composeBalance({ balance, columns: 120, showLabel: false })).toEqual([
+    { text: '¥42.50', color: 'green' },
+  ])
   expect(composeBalance({ balance, columns: 29 })).toEqual([])
 })
 
-test('PromptHint appends the DeepSeek balance to the hint line when configured', async ($, on) => {
+test('SessionMode draws the DeepSeek balance before the context ring', async ($, on) => {
   const requests: Array<{ url: string; auth?: string }> = []
   mock.env(on, {
     ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
@@ -173,19 +183,26 @@ test('PromptHint appends the DeepSeek balance to the hint line when configured',
     requests.push({ url: e.url, auth: e.init?.headers?.Authorization })
     return balanceResponse('42.50')
   })
-  const rendered = watchPromptTail(on)
+  stubSession(on, 13)
 
   const clock = mock.clock(on)
-  const ui = await $.ui.mount(PROMPT_HINT)
+  const ui = await $.ui.mount(SESSION_MODE)
   await clock.settle()
 
   expect(requests).toEqual([{ url: DEEPSEEK_BALANCE_URL, auth: 'Bearer test-token' }])
-  expect(rendered.at(-1)?.tail).toBe('  DeepSeek ¥42.50')
-  expect(await ui.find({ type: 'Text', text: '(shift+tab to cycle)  DeepSeek ¥42.50' })).toBeDefined()
+  const amount = await ui.find({ type: 'Text', text: '¥42.50' })
+  expect(amount?.props.color).toBe('green')
+  // The model name sits beside it, so the amount carries no `DeepSeek ` label.
+  expect(await ui.find({ type: 'Text', text: /DeepSeek/ })).toBe(undefined)
+  const texts = collectTexts(await ui.drawn())
+  const amountAt = texts.indexOf('¥42.50')
+  expect(amountAt).toBeGreaterThanOrEqual(0)
+  expect(texts.filter((text) => text.trim().endsWith('%')).at(-1)).toBe(' 13%')
+  expect(texts.findIndex((text) => text.trim().endsWith('13%'))).toBeGreaterThan(amountAt)
   await ui.unmount()
 })
 
-test('PromptHint stays untouched and skips fetch for non-DeepSeek providers', async ($, on) => {
+test('SessionMode stays untouched and skips fetch for non-DeepSeek providers', async ($, on) => {
   let fetchCalls = 0
   mock.env(on, {
     ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
@@ -195,14 +212,12 @@ test('PromptHint stays untouched and skips fetch for non-DeepSeek providers', as
     fetchCalls += 1
     return balanceResponse('10.00')
   })
-  const rendered = watchPromptTail(on)
 
   const clock = mock.clock(on)
-  const ui = await $.ui.mount(PROMPT_HINT)
+  const ui = await $.ui.mount(SESSION_MODE)
   await clock.settle()
 
   expect(fetchCalls).toBe(0)
-  expect(rendered.every((props) => props.tail === undefined)).toBe(true)
   expect(await ui.find({ type: 'Text', text: /DeepSeek|¥|\$/ })).toBe(undefined)
   await ui.unmount()
 })
@@ -219,24 +234,25 @@ test('balance refreshes periodically, keeps last value on transient errors, and 
     if (step === 2) return { value: { status: 503, ok: false, headers: {}, text: 'unavailable' } }
     return balanceResponse('12.30')
   })
-  const rendered = watchPromptTail(on)
 
   const clock = mock.clock(on)
-  const ui = await $.ui.mount(PROMPT_HINT)
+  const ui = await $.ui.mount(SESSION_MODE)
   await clock.settle()
-  expect(rendered.at(-1)?.tail).toBe('  DeepSeek ¥42.50')
+  expect(await ui.find({ type: 'Text', text: '¥42.50' })).toBeDefined()
 
   // Periodic refresh fails transiently -> keep previous balance and schedule retry in 30s.
   await clock.advance(60000)
   await clock.settle()
   expect(step).toBe(2)
-  expect(rendered.at(-1)?.tail).toBe('  DeepSeek ¥42.50')
+  expect(await ui.find({ type: 'Text', text: '¥42.50' })).toBeDefined()
 
-  // Retry succeeds -> updates the tail.
+  // Retry succeeds -> updates the shown amount and color.
   await clock.advance(30000)
   await clock.settle()
   expect(step).toBe(3)
-  expect(rendered.at(-1)?.tail).toBe('  DeepSeek ¥12.30')
+  const updated = await ui.find({ type: 'Text', text: '¥12.30' })
+  expect(updated).toBeDefined()
+  expect(updated?.props.color).toBe('yellow')
   await ui.unmount()
 })
 
@@ -256,12 +272,11 @@ test('balance reads DeepSeek config from settings.env and updates after turn.com
     fetches += 1
     return balanceResponse(fetches === 1 ? '25.00' : '3.50')
   })
-  const rendered = watchPromptTail(on)
 
   const clock = mock.clock(on)
-  const ui = await $.ui.mount(PROMPT_HINT)
+  const ui = await $.ui.mount(SESSION_MODE)
   await clock.settle()
-  expect(rendered.at(-1)?.tail).toBe('  DeepSeek ¥25.00')
+  expect(await ui.find({ type: 'Text', text: '¥25.00' })).toBeDefined()
 
   await $.turn.complete({
     turnId: 't1',
@@ -273,7 +288,9 @@ test('balance reads DeepSeek config from settings.env and updates after turn.com
   await clock.advance(10000)
   await clock.settle()
   expect(fetches).toBe(2)
-  expect(rendered.at(-1)?.tail).toBe('  DeepSeek ¥3.50')
+  const low = await ui.find({ type: 'Text', text: '¥3.50' })
+  expect(low).toBeDefined()
+  expect(low?.props.color).toBe('red')
   await ui.unmount()
 })
 
@@ -288,18 +305,17 @@ test('initial fetch failure retries quickly in 3s instead of waiting 30s', async
     if (attempts === 1) throw new Error('transient network error')
     return balanceResponse('88.00')
   })
-  const rendered = watchPromptTail(on)
 
   const clock = mock.clock(on)
-  const ui = await $.ui.mount(PROMPT_HINT)
+  const ui = await $.ui.mount(SESSION_MODE)
   await clock.settle()
   expect(attempts).toBe(1)
-  expect(rendered.every((props) => props.tail === undefined)).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /¥/ })).toBe(undefined)
 
   await clock.advance(3000)
   await clock.settle()
   expect(attempts).toBe(2)
-  expect(rendered.at(-1)?.tail).toBe('  DeepSeek ¥88.00')
+  expect(await ui.find({ type: 'Text', text: '¥88.00' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -318,29 +334,28 @@ test('switching away from DeepSeek clears balance and 401 backs off to 5 minutes
     if (fetches === 1) return balanceResponse('66.00')
     return { value: { status: 401, ok: false, headers: {}, text: 'unauthorized' } }
   })
-  const rendered = watchPromptTail(on)
 
   const clock = mock.clock(on)
-  const ui = await $.ui.mount(PROMPT_HINT)
+  const ui = await $.ui.mount(SESSION_MODE)
   await clock.settle()
   expect(fetches).toBe(1)
-  expect(rendered.at(-1)?.tail).toBe('  DeepSeek ¥66.00')
+  expect(await ui.find({ type: 'Text', text: '¥66.00' })).toBeDefined()
 
   // Periodic refresh returns 401 -> keeps prior value and backs off for 5 minutes.
   await clock.advance(60000)
   await clock.settle()
   expect(fetches).toBe(2)
-  expect(rendered.at(-1)?.tail).toBe('  DeepSeek ¥66.00')
+  expect(await ui.find({ type: 'Text', text: '¥66.00' })).toBeDefined()
 
   await clock.advance(60000)
   await clock.settle()
   expect(fetches).toBe(2)
 
-  // After 5 minutes total backoff, switching away from DeepSeek clears the tail without fetching.
+  // After 5 minutes total backoff, switching away from DeepSeek clears it without fetching.
   settingsValue = { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }
   await clock.advance(240000)
   await clock.settle()
   expect(fetches).toBe(2)
-  expect(rendered.at(-1)?.tail).toBe(undefined)
+  expect(await ui.find({ type: 'Text', text: /¥66\.00/ })).toBe(undefined)
   await ui.unmount()
 })

@@ -1,6 +1,6 @@
 {
   "name": "status-bar",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "在 Claude Code 底部状态栏显示目录、模型、思考强度、上下文进度条与 DeepSeek 账户余额",
   "author": {
     "name": "Dawn"

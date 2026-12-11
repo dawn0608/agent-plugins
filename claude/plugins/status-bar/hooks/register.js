@@ -646,28 +646,11 @@ export function register(on) {
     return result
   })
 
-  // `tail` draws the balance at the end of the hint line the engine keeps, so
-  // it follows the mode text wherever that lands (its length changes with the
-  // mode, a running turn and the agents) instead of wrapping to a row below.
-  // The engine cuts the tail at the row's edge; the whole tail is dim.
-  on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
-    requestBalanceRefresh($)
-
-    const runs = composeBalance({
-      balance: currentBalance,
-      columns: e.viewport?.columns ?? 120,
-    })
-    if (runs.length === 0) return next(e)
-
-    const balance = runs.map((run) => run.text).join('')
-    const tail = typeof e.props.tail === 'string' ? e.props.tail : ''
-    return next({ ...e, props: { ...e.props, tail: `${tail}  ${balance}` } })
-  })
-
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const { Box, Text } = $.ui.resolve(e)
     const theirs = await next(e)
     startPolling($)
+    requestBalanceRefresh($)
 
     let model = currentModel
     try {
@@ -714,8 +697,12 @@ export function register(on) {
       } catch {
         usage = undefined
       }
+      // Both can be undefined between sessions; `?.` would then match and read
+      // the missing reading's percent.
       const exact =
-        fullReading?.sessionId === sessionId && fullReading?.model === model
+        fullReading !== undefined &&
+        fullReading.sessionId === sessionId &&
+        fullReading.model === model
           ? fullReading.percent
           : undefined
       const live = Number.isFinite(usage?.context?.tokens) && !liveTokensStale
@@ -744,6 +731,22 @@ export function register(on) {
       percent,
       columns: e.viewport?.columns ?? 120,
     })
+
+    // The balance sits with the model, before the effort and the context ring:
+    // the ring stays the row's last word, while a low balance keeps its color.
+    const balanceRuns = composeBalance({
+      balance: currentBalance,
+      columns: e.viewport?.columns ?? 120,
+      showLabel: false,
+    })
+    if (balanceRuns.length > 0) {
+      const at = parts.findIndex((part) => part.kind === 'effort' || part.kind === 'context')
+      parts.splice(at === -1 ? parts.length : at, 0, {
+        kind: 'balance',
+        text: balanceRuns.map((run) => run.text).join(''),
+        runs: balanceRuns,
+      })
+    }
 
     const children = [theirs]
     if (e.props.modes.length > 0) {
