@@ -12,6 +12,40 @@
 | `antigravity/` | `status-bar`、`desktop-notify` | 底部状态栏、原生插件桌面通知 | [antigravity/README.md](antigravity/README.md) |
 | `deepseek/` | `cost-overview`、`mcp-manager`、`skill-manager` | 费用概览、MCP 管理、技能管理（`@dawn0608/dsh-*`） | [deepseek/README.md](deepseek/README.md) |
 
+## 配套通用技能（推荐一并安装）
+
+跨工具共享技能（含 `docx`、`pdf`、`pptx`、`xlsx`、`skill-creator`、`agent-browser`、`opencli-browser`、`find-skills`、`web-reverse`）独立维护在 [dawn0608/skills](https://github.com/dawn0608/skills)。AI 工具按本仓库在新机安装插件时，若用户未排除，建议一并拉取至 `~/.agents/skills`（Antigravity CLI 与 DeepSeek Harness 原生读取，Claude Code 通过目录链接共享）：
+
+- **macOS**：
+
+```bash
+if [ -d "$HOME/.agents/skills/.git" ]; then
+  git -C "$HOME/.agents/skills" pull --ff-only
+else
+  mkdir -p "$HOME/.agents"
+  git clone https://github.com/dawn0608/skills.git "$HOME/.agents/skills"
+fi
+mkdir -p "$HOME/.claude"
+[ -e "$HOME/.claude/skills" ] || ln -s "$HOME/.agents/skills" "$HOME/.claude/skills"
+```
+
+- **Windows（PowerShell 7）**：
+
+```powershell
+$skillsDir = Join-Path $env:USERPROFILE ".agents\skills"
+if (Test-Path (Join-Path $skillsDir ".git")) {
+  git -C $skillsDir pull --ff-only
+} else {
+  New-Item -ItemType Directory -Force -Path (Split-Path $skillsDir) | Out-Null
+  git clone https://github.com/dawn0608/skills.git $skillsDir
+}
+$claudeSkills = Join-Path $env:USERPROFILE ".claude\skills"
+New-Item -ItemType Directory -Force -Path (Split-Path $claudeSkills) | Out-Null
+if (-not (Test-Path $claudeSkills)) {
+  New-Item -ItemType Junction -Path $claudeSkills -Target $skillsDir | Out-Null
+}
+```
+
 ## 环境要求
 
 - **运行时**：Node.js `>= 22.5`（推荐 Node 24）。所有插件以纯源码或标准 npm 包运行，无需预编译打包运行时。
