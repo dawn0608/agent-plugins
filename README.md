@@ -14,7 +14,7 @@
 
 ## 配套通用技能（推荐一并安装）
 
-跨工具共享技能（含 `docx`、`pdf`、`pptx`、`xlsx`、`skill-creator`、`agent-browser`、`opencli-browser`、`find-skills`、`web-reverse`）独立维护在 [dawn0608/skills](https://github.com/dawn0608/skills)。AI 工具按本仓库在新机安装插件时，若用户未排除，建议一并拉取至 `~/.agents/skills`（Antigravity CLI 与 DeepSeek Harness 原生读取，Claude Code 通过目录链接共享）：
+全局文档与跨工具共享技能（含 `docx`、`pdf`、`pptx`、`xlsx`、`skill-creator`、`agent-browser`、`opencli-browser`、`find-skills`、`web-reverse`）默认统一落在 **`~/.agents/`** 目录下（其中技能独立维护在 [dawn0608/skills](https://github.com/dawn0608/skills)，克隆至 `~/.agents/skills`）。**Antigravity CLI** 与 **DeepSeek Harness** 原生读取 `~/.agents/skills`；对无法自动加载 `~/.agents/` 的工具（如 **Claude Code** 及其他第三方工具），统一在对应配置路径建立链接指向 `~/.agents/`，不复制重复副本（macOS 用软链 `ln -s`；Windows PowerShell 7 目录用 Junction `New-Item -ItemType Junction`，单文件用硬链 `New-Item -ItemType HardLink`）：
 
 - **macOS**：
 
