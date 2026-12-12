@@ -4,12 +4,12 @@
 
 ## 插件清单
 
-全仓插件统一采用两词小写 `kebab-case` 命名，Claude Code 与 Antigravity CLI 保持完全一致的三插件目录结构：
+全仓插件统一采用两词小写 `kebab-case` 命名，Claude Code 与 Antigravity CLI 保持完全一致的双插件目录结构（跨工具共享的纯技能如 `docx`/`pdf`/`pptx`/`xlsx` 统一维护在 [dawn0608/skills](https://github.com/dawn0608/skills)）：
 
 | 工具块 | 插件 | 说明 | 安装指引 |
 | --- | --- | --- | --- |
-| `claude/` | `status-bar`、`desktop-notify`、`document-skills` | 底部状态栏、桌面通知、文档处理技能（市场名 `dawn-plugins`） | [claude/README.md](claude/README.md) |
-| `antigravity/` | `status-bar`、`desktop-notify`、`document-skills` | 底部状态栏、原生插件桌面通知、文档处理技能 | [antigravity/README.md](antigravity/README.md) |
+| `claude/` | `status-bar`、`desktop-notify` | 底部状态栏（含 DeepSeek 余额）、本机桌面通知（市场名 `dawn-plugins`） | [claude/README.md](claude/README.md) |
+| `antigravity/` | `status-bar`、`desktop-notify` | 底部状态栏、原生插件桌面通知 | [antigravity/README.md](antigravity/README.md) |
 | `deepseek/` | `cost-overview`、`mcp-manager`、`skill-manager` | 费用概览、MCP 管理、技能管理（`@dawn0608/dsh-*`） | [deepseek/README.md](deepseek/README.md) |
 
 ## 环境要求

@@ -2,30 +2,14 @@ name: claude CI
 on:
   push:
     branches: [main]
-    paths: ['claude/**', '.claude-plugin/**', 'scripts/sync-document-skills.mjs', '.github/workflows/claude.yml']
+    paths: ['claude/**', '.claude-plugin/**', '.github/workflows/claude.yml']
   pull_request:
-    paths: ['claude/**', '.claude-plugin/**', 'scripts/sync-document-skills.mjs', '.github/workflows/claude.yml']
+    paths: ['claude/**', '.claude-plugin/**', '.github/workflows/claude.yml']
   workflow_dispatch:
-  schedule:
-    - cron: '15 3 * * 1'
 permissions:
   contents: read
 jobs:
-  upstream:
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Compare upstream main with vendored revision
-        shell: bash
-        run: |
-          pinned=$(jq -r .commit claude/plugins/document-skills/.provenance.json)
-          latest=$(git ls-remote https://github.com/anthropics/skills.git refs/heads/main | cut -f1)
-          if [[ "$latest" != "$pinned" ]]; then echo "::warning::Anthropic Skills update available ($latest)"; fi
   verify:
-    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -47,7 +31,5 @@ jobs:
       - run: claude plugin validate .
       - run: claude plugin validate claude/plugins/status-bar
       - run: claude plugin validate claude/plugins/desktop-notify
-      - run: claude plugin validate claude/plugins/document-skills
       - run: claude plugin test claude/plugins/status-bar
       - run: node --test claude/plugins/desktop-notify/test/notice.test.mjs
-      - run: node scripts/sync-document-skills.mjs --block claude --check

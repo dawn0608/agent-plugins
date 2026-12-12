@@ -1,12 +1,13 @@
 # Claude Code 插件
 
-包含三个独立插件，均由仓库根目录 [`.claude-plugin/marketplace.json`](../.claude-plugin/marketplace.json)（市场名 `dawn-plugins`）统一注册：
+包含两个独立插件，均由仓库根目录 [`.claude-plugin/marketplace.json`](../.claude-plugin/marketplace.json)（市场名 `dawn-plugins`）统一注册：
 
 | 插件 | 说明 | 额外初始化 |
 | --- | --- | --- |
-| [`status-bar`](plugins/status-bar/README.md) | 提示行右侧状态栏（目录、模型、思考强度、上下文进度条） | 无 |
+| [`status-bar`](plugins/status-bar/README.md) | 底部状态栏（目录、模型、思考强度、DeepSeek 余额与上下文进度条） | 无 |
 | [`desktop-notify`](plugins/desktop-notify/README.md) | macOS / Windows 本机桌面通知 | 运行一次 `scripts/setup.mjs` |
-| [`document-skills`](plugins/document-skills/README.md) | Word / PDF / PowerPoint / Excel 文档处理技能 | 无 |
+
+> 文档处理等跨工具通用技能（`docx` / `pdf` / `pptx` / `xlsx`）已迁至 [dawn0608/skills](https://github.com/dawn0608/skills) 统一管理。
 
 ## 运行前提
 
@@ -24,12 +25,11 @@ claude plugin marketplace add dawn0608/agent-plugins --sparse .claude-plugin cla
 # claude plugin marketplace update dawn-plugins
 ```
 
-2. 安装（或更新）三个插件（也可按需只安装其中部分插件）：
+2. 安装（或更新）两个插件（也可按需只安装其中之一）：
 
 ```bash
 claude plugin install status-bar@dawn-plugins
 claude plugin install desktop-notify@dawn-plugins
-claude plugin install document-skills@dawn-plugins
 ```
 
 3. 为 `desktop-notify` 初始化本机原生通知助手（从本仓库或 `~/.claude/plugins/cache/dawn-plugins/desktop-notify/<version>/` 执行均可）：
@@ -46,7 +46,6 @@ node plugins/desktop-notify/scripts/setup.mjs
 node plugins/desktop-notify/scripts/setup.mjs --uninstall
 claude plugin uninstall status-bar@dawn-plugins
 claude plugin uninstall desktop-notify@dawn-plugins
-claude plugin uninstall document-skills@dawn-plugins
 claude plugin marketplace remove --scope user dawn-plugins
 ```
 
@@ -56,8 +55,6 @@ claude plugin marketplace remove --scope user dawn-plugins
 claude plugin validate ..
 claude plugin validate plugins/status-bar
 claude plugin validate plugins/desktop-notify
-claude plugin validate plugins/document-skills
 claude plugin test plugins/status-bar
 node --test plugins/desktop-notify/test/notice.test.mjs
-node ../scripts/sync-document-skills.mjs --block claude --check
 ```

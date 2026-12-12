@@ -2,30 +2,14 @@ name: antigravity CI
 on:
   push:
     branches: [main]
-    paths: ['antigravity/**', 'scripts/sync-document-skills.mjs', '.github/workflows/antigravity.yml']
+    paths: ['antigravity/**', '.github/workflows/antigravity.yml']
   pull_request:
-    paths: ['antigravity/**', 'scripts/sync-document-skills.mjs', '.github/workflows/antigravity.yml']
+    paths: ['antigravity/**', '.github/workflows/antigravity.yml']
   workflow_dispatch:
-  schedule:
-    - cron: '15 3 * * 1'
 permissions:
   contents: read
 jobs:
-  upstream:
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Compare upstream main with vendored revision
-        shell: bash
-        run: |
-          pinned=$(jq -r .commit antigravity/plugins/document-skills/.provenance.json)
-          latest=$(git ls-remote https://github.com/anthropics/skills.git refs/heads/main | cut -f1)
-          if [[ "$latest" != "$pinned" ]]; then echo "::warning::Anthropic Skills update available ($latest)"; fi
   verify:
-    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -53,7 +37,5 @@ jobs:
           & ([scriptblock]::Create((Invoke-RestMethod 'https://antigravity.google/cli/install.ps1')))
           "$env:LOCALAPPDATA\agy\bin" | Out-File -Encoding utf8 -Append $env:GITHUB_PATH
       - run: agy plugin validate --strict antigravity/plugins/desktop-notify
-      - run: agy plugin validate antigravity/plugins/document-skills
-      - run: node scripts/sync-document-skills.mjs --block antigravity --check
       - run: node --test antigravity/plugins/desktop-notify/test/notice.test.mjs
       - run: node --test antigravity/plugins/status-bar/test/status-bar.test.mjs

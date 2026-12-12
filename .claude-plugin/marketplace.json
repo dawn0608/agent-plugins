@@ -3,22 +3,17 @@
   "owner": {
     "name": "Dawn"
   },
-  "description": "Claude Code 状态栏、桌面通知与文档处理插件",
+  "description": "Claude Code 底部状态栏与本机桌面通知插件",
   "plugins": [
     {
       "name": "status-bar",
       "source": "./claude/plugins/status-bar",
-      "description": "底部状态栏（左下角 DeepSeek 余额 + 右下角目录、模型、推理强度与上下文进度条）"
+      "description": "底部状态栏（目录、模型、推理强度、DeepSeek 余额与上下文进度条）"
     },
     {
       "name": "desktop-notify",
       "source": "./claude/plugins/desktop-notify",
       "description": "本机桌面通知（回复完成、提问、计划审批、MCP 交互与失败）"
-    },
-    {
-      "name": "document-skills",
-      "source": "./claude/plugins/document-skills",
-      "description": "Word、PDF、PowerPoint、Excel 文档处理技能"
     }
   ]
 }
