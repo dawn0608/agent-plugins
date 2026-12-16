@@ -173,7 +173,7 @@ describe("Antigravity status-bar", () => {
         /▬/,
       );
 
-      // agy-auth 账号标签显示：左侧模式之后、额度之前；支持全局默认号、隔离环境变量与缓存刷新保留
+      // agy-auth 完整邮箱显示：左侧模式之后、额度之前；优先显示完整邮箱而非别名，且缓存刷新保留
       const authDir = path.join(base, "agy-auth");
       fs.mkdirSync(authDir, { recursive: true });
       fs.writeFileSync(
@@ -191,28 +191,31 @@ describe("Antigravity status-bar", () => {
         run(process.execPath, [script], JSON.stringify(obj), extra).replace(/\x1b\[[0-9;]*m/g, "");
       assert.match(
         renderPlain(sample),
-        /default ‧ @main ‧ 5h 81% ‧ 7d 92%/,
-        "reads global active account from agy-auth registry before quota",
+        /default ‧ main@example\.com ‧ 5h 81% ‧ 7d 92%/,
+        "reads global active account full email from agy-auth registry before quota",
       );
       assert.match(
         renderPlain(sample, {
-          AGY_AUTH_ACCOUNT: "work@example.com",
+          AGY_AUTH_ACCOUNT: "work",
           AGY_AUTH_EMAIL: "work@example.com",
         }),
-        /default ‧ @work ‧ 5h 81% ‧ 7d 92%/,
-        "isolated session env overrides global active account and resolves latest alias",
+        /default ‧ work@example\.com ‧ 5h 81% ‧ 7d 92%/,
+        "isolated session env displays full email instead of alias",
       );
       assert.match(
         renderPlain(sample, {
-          AGY_AUTH_ACCOUNT: "verylongusername12345@example.com",
+          AGY_AUTH_ACCOUNT: "work",
         }),
-        /default ‧ @verylongusernam… ‧ 5h 81%/,
-        "truncates long unaliased email prefix cleanly",
+        /default ‧ work@example\.com ‧ 5h 81% ‧ 7d 92%/,
+        "resolves alias in AGY_AUTH_ACCOUNT back to full email via registry",
       );
       assert.match(
-        renderPlain({ ...sample, terminal_width: 42 }, { AGY_AUTH_ACCOUNT: "work" }),
-        /default ‧ @work\s+▬+ 72%/,
-        "narrow terminal drops quota before dropping account tag",
+        renderPlain(
+          { ...sample, terminal_width: 48 },
+          { AGY_AUTH_EMAIL: "work@example.com" },
+        ),
+        /default ‧ work@example\.com\s+▬+ 72%/,
+        "narrow terminal drops quota before dropping full email",
       );
 
       const cache = path.join(home, "footer");
@@ -235,7 +238,7 @@ describe("Antigravity status-bar", () => {
       run(process.execPath, [script, "--refresh-expired", process.execPath, stub], "", overlayEnv);
       assert.match(
         fs.readFileSync(cache + ".renewed", "utf8").replace(/\x1b\[[0-9;]*m/g, ""),
-        /default ‧ @work ‧ 5h 99%.*7d 92%.*72%/,
+        /default ‧ work@example\.com ‧ 5h 99%.*7d 92%.*72%/,
       );
 
       // 重复安装幂等

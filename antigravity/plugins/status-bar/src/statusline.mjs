@@ -35,18 +35,8 @@ const BAR_RGB = {
 const TRACK_RGB = [0x99, 0x99, 0x99];
 const MODEL_COLOR = "\x1b[38;2;215;119;87m";
 const ACCOUNT_COLOR = "\x1b[38;2;116;199;236m";
-const MAX_ACCOUNT_LEN = 16;
 
 const fg = ([r, g, b], bold = false) => `\x1b[${bold ? "1;" : ""}38;2;${r};${g};${b}m`;
-
-function formatAccountTag(raw) {
-  const s = String(raw || "").trim();
-  if (!s) return "";
-  const at = s.indexOf("@");
-  const core = at > 0 ? s.slice(0, at) : s;
-  const trimmed = core.length > MAX_ACCOUNT_LEN ? `${core.slice(0, MAX_ACCOUNT_LEN - 1)}…` : core;
-  return trimmed ? `@${trimmed}` : "";
-}
 
 function readAgyAuthRegistry() {
   try {
@@ -66,24 +56,27 @@ function readAgyAuthRegistry() {
   }
 }
 
-function resolveAccountTag(data) {
-  const envEmail = (process.env.AGY_AUTH_EMAIL || "").trim().toLowerCase();
-  const envAccount = (process.env.AGY_AUTH_ACCOUNT || "").trim();
+function resolveAccountEmail(data) {
+  const envEmail = (process.env.AGY_AUTH_EMAIL || "").trim();
+  if (envEmail) return envEmail;
 
-  if (envEmail || envAccount) {
-    if (envEmail) {
-      const reg = readAgyAuthRegistry();
-      const matched = Array.isArray(reg?.accounts)
-        ? reg.accounts.find((a) => String(a?.account_key || "").toLowerCase() === envEmail)
-        : null;
-      if (matched?.alias) return formatAccountTag(matched.alias);
-    }
-    return formatAccountTag(envAccount || envEmail);
+  const envAccount = (process.env.AGY_AUTH_ACCOUNT || "").trim();
+  if (envAccount) {
+    if (envAccount.includes("@")) return envAccount;
+    const reg = readAgyAuthRegistry();
+    const low = envAccount.toLowerCase();
+    const matched = Array.isArray(reg?.accounts)
+      ? reg.accounts.find(
+          (a) =>
+            String(a?.alias || "").toLowerCase() === low ||
+            String(a?.account_key || "").toLowerCase() === low,
+        )
+      : null;
+    return String(matched?.email || envAccount).trim();
   }
 
   if (typeof data?.account === "string" && data.account.trim()) {
-    const existing = data.account.trim();
-    return existing.startsWith("@") ? existing : formatAccountTag(existing);
+    return data.account.trim();
   }
 
   const reg = readAgyAuthRegistry();
@@ -92,7 +85,7 @@ function resolveAccountTag(data) {
   const activeAcc = Array.isArray(reg?.accounts)
     ? reg.accounts.find((a) => String(a?.account_key || "").toLowerCase() === activeKey)
     : null;
-  return formatAccountTag(activeAcc?.alias || activeAcc?.email || activeKey);
+  return String(activeAcc?.email || activeKey).trim();
 }
 
 function displayWidth(text) {
@@ -204,8 +197,8 @@ function formatStatus(data) {
   const cycleMode = String(data?.cycle_mode || "").trim() || "default";
   const modeColor = MODE_COLORS[cycleMode] || MODE_COLORS.default;
   const modeSeg = `${modeColor}${cycleMode}${RESET}`;
-  const accountTag = resolveAccountTag(data);
-  const accountSeg = accountTag ? `${ACCOUNT_COLOR}${accountTag}${RESET}` : "";
+  const accountEmail = resolveAccountEmail(data);
+  const accountSeg = accountEmail ? `${ACCOUNT_COLOR}${accountEmail}${RESET}` : "";
   const quotaSegs = renderQuotaSegments(data);
 
   const ws = data?.workspace && typeof data.workspace === "object" ? data.workspace : {};
@@ -323,7 +316,7 @@ function snapshot(input) {
   const model = input.model && {display_name: input.model.display_name, id: input.model.id, effort: input.model.effort};
   const ctx = input.context_window || {};
   const ready = ctx.context_window_size !== 0 && !(ctx.current_usage === null && !ctx.used_percentage);
-  const account = resolveAccountTag(input);
+  const account = resolveAccountEmail(input);
   const state = {terminal_width: input.terminal_width, cycle_mode: input.cycle_mode,
     account, model, cwd: dirName(input.workspace?.current_dir || input.cwd),
     context_window: {used_percentage: ready && Number.isFinite(ctx.used_percentage) ? Math.round(ctx.used_percentage) : null}, quota: {}};
