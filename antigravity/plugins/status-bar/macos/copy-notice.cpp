@@ -222,6 +222,10 @@ public:
                     if (command[i+1]) { renewArgs.emplace_back("--settings"); renewArgs.emplace_back(command[++i]); }
                 } else if (arg.rfind("--settings=", 0) == 0 || arg.rfind("-settings=", 0) == 0) {
                     renewArgs.push_back(arg);
+                } else if (arg == "--gemini_dir" || arg == "-gemini_dir") {
+                    if (command[i+1]) { renewArgs.emplace_back("--gemini_dir"); renewArgs.emplace_back(command[++i]); }
+                } else if (arg.rfind("--gemini_dir=", 0) == 0 || arg.rfind("-gemini_dir=", 0) == 0) {
+                    renewArgs.push_back(arg);
                 }
             }
         }

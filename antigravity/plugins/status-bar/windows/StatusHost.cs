@@ -387,7 +387,13 @@ internal static class StatusHost {
                         string arg=Marshal.PtrToStringUni(Marshal.ReadIntPtr(vector,i*IntPtr.Size));
                         if ((arg=="--settings" || arg=="-settings") && i+1<n) {
                             args.Add("--settings");args.Add(Quote(Marshal.PtrToStringUni(Marshal.ReadIntPtr(vector,(++i)*IntPtr.Size))));
-                        } else if(arg.StartsWith("--settings=") || arg.StartsWith("-settings=")) args.Add(Quote(arg));
+                        } else if(arg.StartsWith("--settings=") || arg.StartsWith("-settings=")) {
+                            args.Add(Quote(arg));
+                        } else if((arg=="--gemini_dir" || arg=="-gemini_dir") && i+1<n) {
+                            args.Add("--gemini_dir");args.Add(Quote(Marshal.PtrToStringUni(Marshal.ReadIntPtr(vector,(++i)*IntPtr.Size))));
+                        } else if(arg.StartsWith("--gemini_dir=") || arg.StartsWith("-gemini_dir=")) {
+                            args.Add(Quote(arg));
+                        }
                     }
                 } finally {LocalFree(vector);}
             }

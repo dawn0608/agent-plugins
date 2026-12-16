@@ -4,7 +4,7 @@
 
 | 插件 | 类型 | 说明 |
 | --- | --- | --- |
-| [`status-bar`](plugins/status-bar/README.md) | 终端状态栏 + PTY 包装器 | 底部状态栏（模式、额度、目录、模型、推理强度、上下文进度条）与复制提示重排 |
+| [`status-bar`](plugins/status-bar/README.md) | 终端状态栏 + PTY 包装器 | 底部状态栏（模式、账号、额度、目录、模型、推理强度、上下文进度条）与复制提示重排 |
 | [`desktop-notify`](plugins/desktop-notify/README.md) | 原生插件（`hooks.json`） | macOS / Windows 本机桌面通知 |
 
 > 文档处理等跨工具通用技能（`docx` / `pdf` / `pptx` / `xlsx`）已迁至 [dawn0608/skills](https://github.com/dawn0608/skills) 统一管理。
