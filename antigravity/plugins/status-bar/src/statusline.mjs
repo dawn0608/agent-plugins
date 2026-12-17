@@ -2,11 +2,10 @@
  * Custom status line for Antigravity CLI (agy), executed via Node.js.
  *
  * Split footer layout (Claude Code style):
- *   Left:  <permission/cycle mode> ‧ <account> ‧ 5h <XX%> ‧ 7d <XX%>
+ *   Left:  <permission/cycle mode> ‧ 5h <XX%> ‧ 7d <XX%>
  *   Right: <dir> ‧ <model> ‧ <effort> ‧ <8-cell context bar> <XX%>
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -34,59 +33,8 @@ const BAR_RGB = {
 };
 const TRACK_RGB = [0x99, 0x99, 0x99];
 const MODEL_COLOR = "\x1b[38;2;215;119;87m";
-const ACCOUNT_COLOR = "\x1b[38;2;116;199;236m";
 
 const fg = ([r, g, b], bold = false) => `\x1b[${bold ? "1;" : ""}38;2;${r};${g};${b}m`;
-
-function readAgyAuthRegistry() {
-  try {
-    const homeDir =
-      process.platform === "win32"
-        ? process.env.USERPROFILE || os.homedir()
-        : process.env.HOME || os.homedir();
-    const authHome =
-      (process.env.AGY_AUTH_HOME || "").trim() ||
-      path.join(homeDir, ".gemini", "antigravity-cli", "agy-auth");
-    const fp = path.join(authHome, "registry.json");
-    if (!fs.existsSync(fp)) return null;
-    const reg = JSON.parse(fs.readFileSync(fp, "utf8"));
-    return reg && typeof reg === "object" ? reg : null;
-  } catch {
-    return null;
-  }
-}
-
-function resolveAccountEmail(data) {
-  const envEmail = (process.env.AGY_AUTH_EMAIL || "").trim();
-  if (envEmail) return envEmail;
-
-  const envAccount = (process.env.AGY_AUTH_ACCOUNT || "").trim();
-  if (envAccount) {
-    if (envAccount.includes("@")) return envAccount;
-    const reg = readAgyAuthRegistry();
-    const low = envAccount.toLowerCase();
-    const matched = Array.isArray(reg?.accounts)
-      ? reg.accounts.find(
-          (a) =>
-            String(a?.alias || "").toLowerCase() === low ||
-            String(a?.account_key || "").toLowerCase() === low,
-        )
-      : null;
-    return String(matched?.email || envAccount).trim();
-  }
-
-  if (typeof data?.account === "string" && data.account.trim()) {
-    return data.account.trim();
-  }
-
-  const reg = readAgyAuthRegistry();
-  const activeKey = String(reg?.active_account_key || "").trim().toLowerCase();
-  if (!activeKey) return "";
-  const activeAcc = Array.isArray(reg?.accounts)
-    ? reg.accounts.find((a) => String(a?.account_key || "").toLowerCase() === activeKey)
-    : null;
-  return String(activeAcc?.email || activeKey).trim();
-}
 
 function displayWidth(text) {
   if (typeof Bun !== "undefined" && typeof Bun.stringWidth === "function") {
@@ -197,8 +145,6 @@ function formatStatus(data) {
   const cycleMode = String(data?.cycle_mode || "").trim() || "default";
   const modeColor = MODE_COLORS[cycleMode] || MODE_COLORS.default;
   const modeSeg = `${modeColor}${cycleMode}${RESET}`;
-  const accountEmail = resolveAccountEmail(data);
-  const accountSeg = accountEmail ? `${ACCOUNT_COLOR}${accountEmail}${RESET}` : "";
   const quotaSegs = renderQuotaSegments(data);
 
   const ws = data?.workspace && typeof data.workspace === "object" ? data.workspace : {};
@@ -211,9 +157,8 @@ function formatStatus(data) {
     ? ctx.used_percentage
     : null;
 
-  const buildLeft = (includeAccount, includeQuota) => {
+  const buildLeft = (includeQuota) => {
     const segs = [modeSeg];
-    if (includeAccount && accountSeg) segs.push(accountSeg);
     if (includeQuota && quotaSegs.length > 0) segs.push(...quotaSegs);
     return segs.join(SEP);
   };
@@ -228,21 +173,20 @@ function formatStatus(data) {
   };
 
   const minGap = 2;
-  // Prefer the full eight-cell bar. At smaller widths drop detail in order:
-  // directory, model, effort, quota, then account tag.
+  // Prefer the full eight-cell bar. At smaller widths drop detail in the
+  // reference plugin's order: directory, model, then effort.
   const layouts = [
-    [true, true, cols >= 50, cols >= 50, cols >= 30],
-    [true, true, false, cols >= 50, cols >= 30],
-    [true, true, false, false, cols >= 30],
-    [true, true, false, false, false],
-    [true, false, false, false, false],
-    [false, false, false, false, false],
+    [true, cols >= 50, cols >= 50, cols >= 30],
+    [true, false, cols >= 50, cols >= 30],
+    [true, false, false, cols >= 30],
+    [true, false, false, false],
+    [false, false, false, false],
   ];
 
-  let leftContent = buildLeft(false, false);
+  let leftContent = buildLeft(false);
   let rightContent = "";
-  for (const [incA, incQ, incD, incM, incE] of layouts) {
-    const lc = buildLeft(incA, incQ);
+  for (const [incQ, incD, incM, incE] of layouts) {
+    const lc = buildLeft(incQ);
     const rc = buildRight(incD, incM, incE, BAR_WIDTH);
     if (displayWidth(lc) + (rc ? minGap + displayWidth(rc) : 0) <= available) {
       leftContent = lc;
@@ -312,13 +256,12 @@ function normalizedBucket(bucket) {
   return {remaining_fraction: value, reset: Number.isFinite(reset) ? Math.ceil(reset / 1000) : 0};
 }
 function snapshot(input) {
-  // Cache only fields that determine this pane's display. No transcript or secret credential data.
+  // Cache only fields that determine this pane's display. No transcript or account data.
   const model = input.model && {display_name: input.model.display_name, id: input.model.id, effort: input.model.effort};
   const ctx = input.context_window || {};
   const ready = ctx.context_window_size !== 0 && !(ctx.current_usage === null && !ctx.used_percentage);
-  const account = resolveAccountEmail(input);
   const state = {terminal_width: input.terminal_width, cycle_mode: input.cycle_mode,
-    account, model, cwd: dirName(input.workspace?.current_dir || input.cwd),
+    model, cwd: dirName(input.workspace?.current_dir || input.cwd),
     context_window: {used_percentage: ready && Number.isFinite(ctx.used_percentage) ? Math.round(ctx.used_percentage) : null}, quota: {}};
   const prefix = quotaPrefix(input);
   if (prefix) {

@@ -57,9 +57,6 @@ describe("Antigravity status-bar", () => {
     const base = path.join(home, ".gemini", "antigravity-cli");
     const settings = path.join(base, "settings.json");
     const env = { ...process.env, HOME: home, USERPROFILE: home, SHELL: "/bin/zsh", ZDOTDIR: home };
-    delete env.AGY_AUTH_ACCOUNT;
-    delete env.AGY_AUTH_EMAIL;
-    delete env.AGY_AUTH_HOME;
     if (win) {
       for (const key of Object.keys(env)) {
         if (key.toLowerCase() === "psmodulepath") delete env[key];
@@ -173,61 +170,12 @@ describe("Antigravity status-bar", () => {
         /▬/,
       );
 
-      // agy-auth 完整邮箱显示：左侧模式之后、额度之前；优先显示完整邮箱而非别名，且缓存刷新保留
-      const authDir = path.join(base, "agy-auth");
-      fs.mkdirSync(authDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(authDir, "registry.json"),
-        JSON.stringify({
-          schema_version: 1,
-          active_account_key: "main@example.com",
-          accounts: [
-            { account_key: "main@example.com", email: "main@example.com", alias: "main" },
-            { account_key: "work@example.com", email: "work@example.com", alias: "work" },
-          ],
-        }),
-      );
-      const renderPlain = (obj, extra = {}) =>
-        run(process.execPath, [script], JSON.stringify(obj), extra).replace(/\x1b\[[0-9;]*m/g, "");
-      assert.match(
-        renderPlain(sample),
-        /default ‧ main@example\.com ‧ 5h 81% ‧ 7d 92%/,
-        "reads global active account full email from agy-auth registry before quota",
-      );
-      assert.match(
-        renderPlain(sample, {
-          AGY_AUTH_ACCOUNT: "work",
-          AGY_AUTH_EMAIL: "work@example.com",
-        }),
-        /default ‧ work@example\.com ‧ 5h 81% ‧ 7d 92%/,
-        "isolated session env displays full email instead of alias",
-      );
-      assert.match(
-        renderPlain(sample, {
-          AGY_AUTH_ACCOUNT: "work",
-        }),
-        /default ‧ work@example\.com ‧ 5h 81% ‧ 7d 92%/,
-        "resolves alias in AGY_AUTH_ACCOUNT back to full email via registry",
-      );
-      assert.match(
-        renderPlain(
-          { ...sample, terminal_width: 48 },
-          { AGY_AUTH_EMAIL: "work@example.com" },
-        ),
-        /default ‧ work@example\.com\s+▬+ 72%/,
-        "narrow terminal drops quota before dropping full email",
-      );
-
       const cache = path.join(home, "footer");
       const overlayEnv = win
         ? { AGY_STATUS_BAR_WINDOWS_FILE: cache }
         : { AGY_STATUS_BAR_PTY: "1", AGY_STATUS_BAR_REFRESH: "1", AGY_STATUS_BAR_FILE: cache };
       sample.quota["gemini-5h"].reset_time = "2020-01-01T00:00:00Z";
-      run(process.execPath, [script], JSON.stringify(sample), {
-        ...overlayEnv,
-        AGY_AUTH_ACCOUNT: "work",
-        AGY_AUTH_EMAIL: "work@example.com",
-      });
+      run(process.execPath, [script], JSON.stringify(sample), overlayEnv);
       assert.ok(fs.readFileSync(cache, "utf8").includes("…"));
 
       const stub = path.join(home, "usage.mjs");
@@ -238,7 +186,7 @@ describe("Antigravity status-bar", () => {
       run(process.execPath, [script, "--refresh-expired", process.execPath, stub], "", overlayEnv);
       assert.match(
         fs.readFileSync(cache + ".renewed", "utf8").replace(/\x1b\[[0-9;]*m/g, ""),
-        /default ‧ work@example\.com ‧ 5h 99%.*7d 92%.*72%/,
+        /5h 99%.*7d 92%.*72%/,
       );
 
       // 重复安装幂等

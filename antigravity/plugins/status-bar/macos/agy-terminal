@@ -11,7 +11,7 @@ is_interactive() {
     while (( $# )); do
         case "$1" in
             -p|-p=*|-print|-print=*|--print|--print=*|-prompt|-prompt=*|--prompt|--prompt=*|--output-format|--output-format=*|--input-format|--input-format=*|--json-schema|--json-schema=*|--print-timeout|--print-timeout=*|-h|-help|--help|-v|--version|-version|help) return 1 ;;
-            --conversation|--resume|-r|--project|--model|--agent|--mode|--effort|--settings|--gemini_dir|-gemini_dir|--add-dir|--log-file|-i|--prompt-interactive)
+            --conversation|--resume|-r|--project|--model|--agent|--mode|--effort|--settings|--add-dir|--log-file|-i|--prompt-interactive)
                 (( $# >= 2 )) || return 1
                 shift 2
                 continue ;;
