@@ -402,8 +402,8 @@ public:
     void renewalEnded() {
         if (renewal < 0 || waitpid(renewal, nullptr, WNOHANG) != renewal) return;
         renewal = -1;
-        if (!transcriptPath.empty()) transcriptStamp = statFile(transcriptPath);
         if (!sharedQuotaPath.empty()) quotaStamp = statFile(sharedQuotaPath);
+        if (!transcriptPath.empty() && statFile(transcriptPath) != transcriptStamp) localPending = true;
         loadFooter();
         footerTouched = true;
         if (!inFrame) {
@@ -417,6 +417,7 @@ public:
         }
         if (localPending) {
             localPending = false;
+            if (!transcriptPath.empty()) transcriptStamp = statFile(transcriptPath);
             spawnWorker(localArgs);
         }
     }

@@ -472,7 +472,6 @@ internal static class StatusHost {
                             try {Renew(owner,file);} catch(Exception) {}
                             if(owner.HasExited) break;
                             FileStamp(pollQuota,out quotaTick,out quotaLen);
-                            FileStamp(watchedTranscript,out transcriptTick,out transcriptLen);
                             overlay=Lines(file+".renewed");native=Lines(file);
                             Paint(native,overlay,ref previous);
                             continue;
