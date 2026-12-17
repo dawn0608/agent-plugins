@@ -191,8 +191,8 @@ internal static class StatusHost {
         return long.TryParse(field,out due)?due:0;
     }
     static long Now() {return (DateTime.UtcNow.Ticks-621355968000000000L)/TimeSpan.TicksPerSecond;}
-    static void Paint(string[] native,string[] overlay,string previous) {
-        if (native.Length<6 || overlay.Length<3 || native[2]!=overlay[0]) return;
+    static void Paint(string[] native,string[] overlay,ref string previous) {
+        if (native.Length<6 || overlay.Length<3 || native[2]!=overlay[0] || string.IsNullOrEmpty(overlay[1])) return;
         int width;if (!int.TryParse(native[0],out width)) return;
         using (var h=CreateFileW("CONOUT$",0xC0000000,3,IntPtr.Zero,3,0,IntPtr.Zero)) {
             ScreenInfo info;if (h.IsInvalid || !GetConsoleScreenBufferInfo(h,out info)) return;
@@ -201,10 +201,12 @@ internal static class StatusHost {
             var text=new StringBuilder(width+1);uint count;
             if (!ReadConsoleOutputCharacterW(h,text,(uint)width,xy,out count)) return;
             string row=text.ToString().TrimEnd(' ','\0');
+            string nextPlain=Colors.Replace(overlay[1],"")+"⠀";
+            if (row==nextPlain) {previous=overlay[1];return;}
             string old=Colors.Replace(native[1],"")+"⠀";
             if (row!=old && (previous==null || row!=Colors.Replace(previous,"")+"⠀")) return;
             string vt="\x1b"+"7\x1b[0m\x1b["+(info.Window.Bottom-info.Window.Top+1)+";1H\x1b[K"+overlay[1]+"⠀\x1b[0m\x1b"+"8";
-            WriteConsoleW(h,vt,(uint)vt.Length,out count,IntPtr.Zero);
+            if (WriteConsoleW(h,vt,(uint)vt.Length,out count,IntPtr.Zero)) previous=overlay[1];
         }
     }
     // agy reports a copy as a status flash that replaces the custom status
@@ -315,13 +317,13 @@ internal static class StatusHost {
                   "\x1b[38;2;"+color[0]+";"+color[1]+";"+color[2]+"m"+label+"\x1b[0m\x1b"+"8";
         uint count;WriteConsoleW(h,vt,(uint)vt.Length,out count,IntPtr.Zero);
     }
-    static void CopyStatus(SafeFileHandle h,ScreenInfo info,string[] native,string[] overlay) {
+    static void CopyStatus(SafeFileHandle h,ScreenInfo info,string[] native,string[] overlay,ref string previous) {
         if(native.Length<6) return;
         int width;if(!int.TryParse(native[0],out width)) return;
         if(info.Window.Right-info.Window.Left+1!=width) return;
         string line=EffectiveLine(native,overlay);if(string.IsNullOrEmpty(line)) return;
         string vt="\x1b"+"7\x1b[0m\x1b["+(info.Window.Bottom-info.Window.Top+1)+";1H\x1b[K"+line+"⠀\x1b[0m\x1b"+"8";
-        uint count;WriteConsoleW(h,vt,(uint)vt.Length,out count,IntPtr.Zero);
+        uint count;if(WriteConsoleW(h,vt,(uint)vt.Length,out count,IntPtr.Zero)) previous=line;
     }
     static void CopyEnd(SafeFileHandle h,Notice notice,bool restore) {
         if(!notice.Active) return;
@@ -331,7 +333,7 @@ internal static class StatusHost {
         }
         notice.Active=false;notice.Fading=false;notice.Saved=null;
     }
-    static void CopyNotice(SafeFileHandle h,string[] native,string[] overlay,Notice notice) {
+    static void CopyNotice(SafeFileHandle h,string[] native,string[] overlay,Notice notice,ref string previous) {
         ScreenInfo info;if(h.IsInvalid||!GetConsoleScreenBufferInfo(h,out info)) return;
         int width=info.Window.Right-info.Window.Left+1,height=info.Window.Bottom-info.Window.Top+1;
         if(width<18||height<6) return;
@@ -352,7 +354,7 @@ internal static class StatusHost {
             notice.Active=true;notice.Fading=false;notice.Label=label;notice.Row=y;notice.X=x;
             notice.Length=width-x;notice.Until=now+CopyLifeMs;
             notice.Background=CopyBackground(h,notice.Saved[0].Attributes);
-            CopyStatus(h,info,native,overlay);
+            CopyStatus(h,info,native,overlay,ref previous);
             CopyDraw(h,info,anchor,label,CopyColor);
             return;
         }
@@ -405,6 +407,20 @@ internal static class StatusHost {
         }
         return owner.MainModule.FileName;
     }
+    static void FileStamp(string path,out long tick,out long len) {
+        tick=0;len=-1;
+        if(string.IsNullOrEmpty(path)) return;
+        try {
+            var info=new FileInfo(path);
+            if(info.Exists) {tick=info.LastWriteTimeUtc.Ticks;len=info.Length;}
+        } catch(Exception) {}
+    }
+    static void RefreshLocal(string file) {
+        string args=Quote(Script)+" --refresh-local";
+        var info=new ProcessStartInfo(NodeExe(),args);info.UseShellExecute=false;info.CreateNoWindow=true;
+        info.EnvironmentVariables["AGY_STATUS_BAR_WINDOWS_FILE"]=file;
+        using(var job=Process.Start(info)) {if(!job.WaitForExit(4000)) try {job.Kill();} catch(InvalidOperationException) {}}
+    }
     static void Renew(Process owner,string file) {
         string exe=OwnerExecutable(owner);
         string settingsArgs=SettingsArguments(owner);
@@ -427,35 +443,75 @@ internal static class StatusHost {
                     try {console=CreateFileW("CONOUT$",0xC0000000,3,IntPtr.Zero,3,0,IntPtr.Zero);} catch(Exception) {}
                     var notice=new Notice();
                     var waits=new WaitHandle[]{exited,wake};long lastDue=0,retryAt=0;int backoff=30;
-                    string previous=null;
+                    int jitter=new Random(owner.Id^Environment.TickCount).Next(0,3);
+                    string previous=null,lastKey=null;
+                    string watchedTranscript="",watchedQuota="";
+                    long transcriptTick=0,transcriptLen=-1,quotaTick=0,quotaLen=-1;
+                    long lastStatMs=0,lastLocalMs=0;
                     try {
                     while (!owner.HasExited) {
                         var native=Lines(file);var overlay=Lines(file+".renewed");
+                        if (native.Length>=6) {
+                            string curKey=native[2];
+                            if (curKey!=lastKey) {
+                                lastKey=curKey;previous=null;
+                                string tPath=native.Length>=7 ? native[6].Trim() : "";
+                                string qPath=native.Length>=8 ? native[7].Trim() : "";
+                                if (tPath!=watchedTranscript) {watchedTranscript=tPath;FileStamp(watchedTranscript,out transcriptTick,out transcriptLen);}
+                                if (qPath!=watchedQuota) {watchedQuota=qPath;FileStamp(watchedQuota,out quotaTick,out quotaLen);}
+                            }
+                        }
+                        bool isSharedQuota=!string.IsNullOrEmpty(watchedQuota) &&
+                            !string.Equals(watchedQuota,file+".quota",StringComparison.OrdinalIgnoreCase);
+                        string pollQuota=isSharedQuota ? watchedQuota : "";
                         long due=Deadline(native,overlay),now=Now();
                         if (due!=lastDue) {lastDue=due;retryAt=0;backoff=30;}
-                        if(due>0 && Math.Max(due,retryAt)<=now) {
-                            retryAt=now+backoff;backoff=Math.Min(300,backoff*2);
+                        long targetDue=due>0 ? Math.Max(due+(isSharedQuota?jitter:0),retryAt) : 0;
+                        if(due>0 && targetDue<=now) {
+                            retryAt=now+backoff;backoff=Math.Min(600,backoff*2);
                             try {Renew(owner,file);} catch(Exception) {}
                             if(owner.HasExited) break;
+                            FileStamp(pollQuota,out quotaTick,out quotaLen);
+                            FileStamp(watchedTranscript,out transcriptTick,out transcriptLen);
                             overlay=Lines(file+".renewed");native=Lines(file);
-                            Paint(native,overlay,previous);
-                            if(overlay.Length>=3 && native.Length>=6 && native[2]==overlay[0]) previous=overlay[1];
+                            Paint(native,overlay,ref previous);
                             continue;
                         }
-                        // Re-check wall time after sleep, without any idle network calls.
-                        int timeout=due==0 ? Timeout.Infinite : (int)(Math.Max(1,Math.Min(60,Math.Max(due,retryAt)-now))*1000);
+                        long nowMs=NowMs();
+                        if((!string.IsNullOrEmpty(watchedTranscript)||!string.IsNullOrEmpty(pollQuota)) && nowMs-lastStatMs>=400) {
+                            lastStatMs=nowMs;
+                            long tTick,tLen,qTick,qLen;
+                            FileStamp(watchedTranscript,out tTick,out tLen);
+                            FileStamp(pollQuota,out qTick,out qLen);
+                            bool dirty=(!string.IsNullOrEmpty(watchedTranscript)&&(tTick!=transcriptTick||tLen!=transcriptLen)) ||
+                                (!string.IsNullOrEmpty(pollQuota)&&(qTick!=quotaTick||qLen!=quotaLen));
+                            if(dirty && nowMs-lastLocalMs>=300) {
+                                transcriptTick=tTick;transcriptLen=tLen;quotaTick=qTick;quotaLen=qLen;
+                                lastLocalMs=nowMs;
+                                try {RefreshLocal(file);} catch(Exception) {}
+                                if(owner.HasExited) break;
+                                overlay=Lines(file+".renewed");native=Lines(file);
+                                Paint(native,overlay,ref previous);
+                                continue;
+                            }
+                        }
+                        // Re-check wall time and local transcript/shared-quota files without any idle network calls.
+                        int timeout=due==0 ? Timeout.Infinite : (int)(Math.Max(1,Math.Min(60,targetDue-now))*1000);
+                        if(!string.IsNullOrEmpty(watchedTranscript)||!string.IsNullOrEmpty(pollQuota)) {
+                            if(timeout<0||timeout>400) timeout=400;
+                        }
                         if(console!=null&&!console.IsInvalid) {
                             int poll=notice.Active?CopyPollMs:IdlePollMs;
                             if(timeout<0||timeout>poll) timeout=poll;
                         }
                         int wait=WaitHandle.WaitAny(waits,timeout);
                         if(wait==0) break;
-                        if(console!=null&&!console.IsInvalid) {try {CopyNotice(console,native,overlay,notice);} catch(Exception) {}}
+                        if(console!=null&&!console.IsInvalid) {try {CopyNotice(console,native,overlay,notice,ref previous);} catch(Exception) {}}
                     }
                     } finally {if(console!=null) console.Dispose();}
                 }
             } finally {
-                foreach(var name in new[]{"footer","footer.quota","footer.renewed"}) {try {File.Delete(Path.Combine(dir,name));}catch(Exception){}}
+                foreach(var name in new[]{"footer","footer.quota","footer.quota.lock","footer.renewed","footer.session"}) {try {File.Delete(Path.Combine(dir,name));}catch(Exception){}}
                 try {Directory.Delete(dir);}catch(Exception){}
                 single.ReleaseMutex();
             }

@@ -59,8 +59,33 @@ bool sizeOfTerminal(int& rows, int& cols) {
     return true;
 }
 
+struct FileStamp {
+    ino_t ino = 0;
+    off_t size = -1;
+    time_t sec = 0;
+    long nsec = 0;
+    bool operator==(const FileStamp& o) const {
+        return ino == o.ino && size == o.size && sec == o.sec && nsec == o.nsec;
+    }
+    bool operator!=(const FileStamp& o) const { return !(*this == o); }
+};
+
+FileStamp statFile(const std::string& p) {
+    struct stat st{};
+    if (p.empty() || stat(p.c_str(), &st) != 0) return {};
+    return {st.st_ino, st.st_size, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec};
+}
+
+std::string parentDir(const std::string& p) {
+    if (p.empty()) return "";
+    auto slash = p.find_last_of('/');
+    if (slash == std::string::npos) return ".";
+    return slash == 0 ? "/" : p.substr(0, slash);
+}
+
 class Display {
     int height, width;
+    int kq;
     VTerm* term;
     VTermScreen* screen;
     // The location covered in the previous frame, in terminal cells.
@@ -77,9 +102,75 @@ class Display {
     int footerWidth = 0;
     long long due = 0, retryAfter = 0;
     int retryDelay = 30;
+    int jitter = int((unsigned(getpid()) ^ unsigned(std::time(nullptr))) % 3);
     pid_t renewal = -1;
     bool inFrame = false;
+    bool localPending = false;
     std::vector<std::string> renewArgs;
+    std::vector<std::string> localArgs;
+    std::string transcriptPath, sharedQuotaPath;
+    FileStamp transcriptStamp{}, quotaStamp{};
+    int transcriptFileFd = -1, transcriptDirFd = -1, quotaDirFd = -1;
+    std::string transcriptDir, quotaDir;
+
+    void closeWatch(int& fd) {
+        if (fd >= 0) { close(fd); fd = -1; }
+    }
+    bool armVnode(int fd, unsigned int fflags) {
+        if (kq < 0 || fd < 0) return false;
+        struct kevent ev{};
+        EV_SET(&ev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, fflags, 0, nullptr);
+        return kevent(kq, &ev, 1, nullptr, 0, nullptr) == 0;
+    }
+    void bindTranscriptWatch() {
+        closeWatch(transcriptFileFd);
+        std::string dir = parentDir(transcriptPath);
+        if (dir != transcriptDir) {
+            closeWatch(transcriptDirFd);
+            transcriptDir = dir;
+            if (!dir.empty()) {
+                int fd = open(dir.c_str(), O_EVTONLY);
+                if (fd >= 0 && armVnode(fd, NOTE_WRITE | NOTE_RENAME)) transcriptDirFd = fd;
+                else if (fd >= 0) close(fd);
+            }
+        }
+        if (!transcriptPath.empty()) {
+            int fd = open(transcriptPath.c_str(), O_EVTONLY);
+            if (fd >= 0 && armVnode(fd, NOTE_WRITE | NOTE_EXTEND | NOTE_DELETE | NOTE_RENAME | NOTE_ATTRIB))
+                transcriptFileFd = fd;
+            else if (fd >= 0) close(fd);
+        }
+    }
+    void bindQuotaWatch() {
+        std::string dir = parentDir(sharedQuotaPath);
+        if (dir == quotaDir && quotaDirFd >= 0) return;
+        closeWatch(quotaDirFd);
+        quotaDir = dir;
+        if (!dir.empty()) {
+            int fd = open(dir.c_str(), O_EVTONLY);
+            if (fd >= 0 && armVnode(fd, NOTE_WRITE | NOTE_RENAME | NOTE_ATTRIB)) quotaDirFd = fd;
+            else if (fd >= 0) close(fd);
+        }
+    }
+    void spawnWorker(std::vector<std::string>& cmdArgs) {
+        if (cmdArgs.empty() || renewal > 0) return;
+        std::vector<char*> args;
+        for (auto& word : cmdArgs) args.push_back(word.data());
+        args.push_back(nullptr);
+        posix_spawnattr_t attr;
+        posix_spawnattr_init(&attr);
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+        posix_spawnattr_setpgroup(&attr, 0);
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+        pid_t pid;
+        if (!posix_spawn(&pid, args[0], &actions, &attr, args.data(), environ)) renewal = pid;
+        posix_spawn_file_actions_destroy(&actions);
+        posix_spawnattr_destroy(&attr);
+    }
 
     void loadFooter() {
         // Each publisher atomically renames a complete record. Unchanged frames
@@ -91,7 +182,7 @@ class Display {
         if (nativeInode == baseId && renewedInode == altId) return;
         nativeInode = baseId; renewedInode = altId;
         std::ifstream input(footerFile);
-        std::string columns, base, key, when, format;
+        std::string columns, base, key, when, format, data, newTranscript, newQuota;
         if (!std::getline(input, columns) || !std::getline(input, base)) {
             nativeText.clear(); visibleLine.clear(); tmuxFormat.clear(); due = 0; return;
         }
@@ -100,6 +191,23 @@ class Display {
         nativeText = std::regex_replace(base, sgr, "") + "⠀";
         visibleLine = base;
         std::getline(input, key); std::getline(input, when); std::getline(input, format);
+        std::getline(input, data);
+        std::getline(input, newTranscript);
+        std::getline(input, newQuota);
+        if (scheduled) {
+            if (newTranscript != transcriptPath) {
+                transcriptPath = newTranscript;
+                transcriptStamp = statFile(transcriptPath);
+                bindTranscriptWatch();
+            }
+            const std::string localQuota = std::string(footerFile) + ".quota";
+            if (newQuota == localQuota) newQuota.clear();
+            if (newQuota != sharedQuotaPath) {
+                sharedQuotaPath = newQuota;
+                quotaStamp = statFile(sharedQuotaPath);
+                bindQuotaWatch();
+            }
+        }
         if (scheduled && !key.empty()) {
             std::ifstream alt(renewed);
             std::string otherKey, otherLine, otherWhen, otherFormat;
@@ -212,9 +320,11 @@ class Display {
         }
     }
 public:
-    Display(int rows, int cols, char** command) : height(rows), width(cols), term(vterm_new(rows, cols)), screen(vterm_obtain_screen(term)) {
+    Display(int rows, int cols, char** command, int kqueueFd) : height(rows), width(cols), kq(kqueueFd), term(vterm_new(rows, cols)), screen(vterm_obtain_screen(term)) {
         if (scheduled && std::getenv("AGY_STATUS_BAR_RENDERER")) {
-            renewArgs = {std::getenv("AGY_STATUS_BAR_RENDERER"), "--refresh-expired", command[0]};
+            std::string renderer = std::getenv("AGY_STATUS_BAR_RENDERER");
+            localArgs = {renderer, "--refresh-local"};
+            renewArgs = {renderer, "--refresh-expired", command[0]};
             // The official usage query must inherit session-specific settings.
             for (int i = 1; command[i]; ++i) {
                 std::string arg = command[i];
@@ -242,6 +352,9 @@ public:
         vterm_output_set_callback(term, [](const char*, size_t, void*) {}, nullptr);
     }
     ~Display() {
+        closeWatch(transcriptFileFd);
+        closeWatch(transcriptDirFd);
+        closeWatch(quotaDirFd);
         if (renewal > 0) {
             // The metadata CLI inherits the renewal worker's process group.
             kill(-renewal, SIGKILL);
@@ -250,44 +363,62 @@ public:
         vterm_free(term);
     }
     long long nextDeadline() const {
-        return renewArgs.empty() || !due || renewal > 0 ? 0 : std::max(due, retryAfter);
+        if (renewArgs.empty() || !due || renewal > 0) return 0;
+        long long baseDue = due + (!sharedQuotaPath.empty() ? jitter : 0);
+        return std::max(baseDue, retryAfter);
     }
     void renewIfDue() {
         loadFooter();
         auto now = std::time(nullptr);
-        if (renewArgs.empty() || !due || now < std::max(due, retryAfter) || renewal > 0) return;
+        auto target = nextDeadline();
+        if (!target || now < target) return;
         retryAfter = now + retryDelay;
-        retryDelay = std::min(300, retryDelay * 2);
-        std::vector<char*> args;
-        for (auto& word : renewArgs) args.push_back(word.data());
-        args.push_back(nullptr);
-        posix_spawnattr_t attr;
-        posix_spawnattr_init(&attr);
-        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
-        posix_spawnattr_setpgroup(&attr, 0);
-        posix_spawn_file_actions_t actions;
-        posix_spawn_file_actions_init(&actions);
-        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-        pid_t pid;
-        if (!posix_spawn(&pid, args[0], &actions, &attr, args.data(), environ)) renewal = pid;
-        posix_spawn_file_actions_destroy(&actions);
-        posix_spawnattr_destroy(&attr);
+        retryDelay = std::min(600, retryDelay * 2);
+        spawnWorker(renewArgs);
+    }
+    void localFilesChanged() {
+        if (!scheduled || localArgs.empty()) return;
+        bool dirty = false;
+        if (!transcriptPath.empty()) {
+            auto cur = statFile(transcriptPath);
+            if (cur != transcriptStamp) {
+                bool rebound = cur.ino != transcriptStamp.ino;
+                transcriptStamp = cur;
+                if (rebound || transcriptFileFd < 0) bindTranscriptWatch();
+                dirty = true;
+            }
+        }
+        if (!sharedQuotaPath.empty()) {
+            auto cur = statFile(sharedQuotaPath);
+            if (cur != quotaStamp) {
+                quotaStamp = cur;
+                dirty = true;
+            }
+        }
+        if (!dirty) return;
+        if (renewal > 0) { localPending = true; return; }
+        spawnWorker(localArgs);
     }
     void renewalEnded() {
         if (renewal < 0 || waitpid(renewal, nullptr, WNOHANG) != renewal) return;
         renewal = -1;
+        if (!transcriptPath.empty()) transcriptStamp = statFile(transcriptPath);
+        if (!sharedQuotaPath.empty()) quotaStamp = statFile(sharedQuotaPath);
         loadFooter();
         footerTouched = true;
-        if (inFrame) return;
-        if (noticeRow >= 0 || nativeStatus()) {
-            output(beginFrame);
-            drawCachedFooter(noticeRow < 0);
-            output(endFrame);
-            std::fflush(stdout);
+        if (!inFrame) {
+            if (noticeRow >= 0 || nativeStatus()) {
+                output(beginFrame);
+                drawCachedFooter(noticeRow < 0);
+                output(endFrame);
+                std::fflush(stdout);
+            }
+            if (extraRow) separateStatus(true);
         }
-        if (extraRow) separateStatus(true);
+        if (localPending) {
+            localPending = false;
+            spawnWorker(localArgs);
+        }
     }
     void forward(const char* data, size_t len) {
         vterm_input_write(term, data, len);
@@ -401,7 +532,7 @@ int main(int argc, char** argv) {
 
     int rows = 24, cols = 80;
     sizeOfTerminal(rows, cols);
-    Display display(rows, cols, argv + 1);
+    Display display(rows, cols, argv + 1, events);
     std::array<char, 32768> buf{};
     std::string pending;
     long long armed = 0;
@@ -429,6 +560,7 @@ int main(int argc, char** argv) {
             break;
         }
         if (event.filter == EVFILT_TIMER) { armed = 0; display.renewIfDue(); continue; }
+        if (event.filter == EVFILT_VNODE) { display.localFilesChanged(); continue; }
         if (event.filter == EVFILT_SIGNAL) {
             if (event.ident == SIGCHLD) { display.renewalEnded(); continue; }
             if (!ioctl(STDOUT_FILENO, TIOCGWINSZ, &geometry)) {

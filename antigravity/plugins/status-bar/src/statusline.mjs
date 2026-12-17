@@ -6,6 +6,7 @@
  *   Right: <dir> ‧ <model> ‧ <effort> ‧ <8-cell context bar> <XX%>
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -18,6 +19,20 @@ const RIGHT_MARGIN = 2;
 const RESET = "\x1b[0m";
 const DIM = "\x1b[38;2;153;153;153m";
 const SEP = ` ${DIM}‧${RESET} `;
+
+const EXPIRED_RETRY_BASE_S = 30;
+const EXPIRED_RETRY_MAX_S = 600;
+const POST_TURN_DELAY_S = 5;
+const NATIVE_FRESH_GRACE_S = 60;
+const POST_TURN_COOLDOWN_S = 90;
+const GLOBAL_MIN_INTERVAL_S = 30;
+const MAX_FETCHES_PER_HOUR = 20;
+const LOCK_STALE_S = 30;
+const TRANSCRIPT_TAIL_BYTES = 65536;
+const TRANSCRIPT_TAIL_MAX_BYTES = 262144;
+const TRANSCRIPT_HEAD_BYTES = 32768;
+const QUOTA_STORE_VERSION = 2;
+const WORKING_STATES = new Set(["working", "tool_use", "reviewing"]);
 
 const MODE_COLORS = {
   plan: "\x1b[1;38;2;56;189;248m",
@@ -98,7 +113,7 @@ function quotaPrefix(data) {
   const hint = [data?.model?.display_name, data?.model?.id].filter(Boolean).join(" ").toLowerCase();
   if (hint) {
     if (/claude|sonnet|opus|haiku|gpt|codex|openai|anthropic|\bo[134]\b/.test(hint)) return "3p";
-    if (hint.includes("gemini")) return "gemini";
+    if (/gemini|\b(neon|carbon|hydrogen|argon)\b|orchestrator/.test(hint)) return "gemini";
   }
   // Some host versions expose only the active model group's buckets.
   const prefixes = new Set(Object.keys(data?.quota || {}).filter(k => /-(5h|weekly)$/.test(k)).map(k => k.replace(/-(5h|weekly)$/, "")));
@@ -224,8 +239,9 @@ function read(file) {
   try { return fs.readFileSync(file, "utf8"); } catch { return ""; }
 }
 function writeChanged(file, text) {
-  if (read(file) === text) return false;
-  const tmp = file + ".tmp." + process.pid;
+  if (!file || read(file) === text) return false;
+  fs.mkdirSync(path.dirname(file), {recursive: true});
+  const tmp = file + ".tmp." + process.pid + "." + Math.random().toString(36).slice(2, 8);
   try {
     fs.writeFileSync(tmp, text, {mode: 0o600});
     for (let attempt = 0; ; attempt++) {
@@ -249,66 +265,615 @@ const compact = Boolean(windowsCache || (cache && process.env.AGY_STATUS_BAR_PTY
 const scheduled = Boolean(windowsCache || (compact && process.env.AGY_STATUS_BAR_REFRESH === "1"));
 const stamp = s => createHash("sha256").update(s).digest("hex").slice(0, 32);
 
-function normalizedBucket(bucket) {
+function normalizedBucket(bucket, now = Date.now() / 1000) {
   const value = bucket?.remaining_fraction;
   if (bucket?.disabled || !Number.isFinite(value)) return null;
   const reset = Date.parse(bucket.reset_time);
-  return {remaining_fraction: value, reset: Number.isFinite(reset) ? Math.ceil(reset / 1000) : 0};
+  if (Number.isFinite(reset)) return {remaining_fraction: value, reset: Math.ceil(reset / 1000)};
+  const rel = Number(bucket?.reset_in_seconds);
+  return {remaining_fraction: value, reset: Number.isFinite(rel) && rel > 0 ? Math.ceil(now + rel) : 0};
 }
-function snapshot(input) {
-  // Cache only fields that determine this pane's display. No transcript or account data.
+
+function estimateTokensFromChars(chars) {
+  if (!Number.isFinite(chars) || chars <= 0) return 0;
+  return Math.ceil(chars / 3.2);
+}
+
+function readSlice(fd, offset, length) {
+  if (length <= 0) return "";
+  const buf = Buffer.alloc(length);
+  let total = 0;
+  while (total < length) {
+    const n = fs.readSync(fd, buf, total, length - total, offset + total);
+    if (n <= 0) break;
+    total += n;
+  }
+  return buf.toString("utf8", 0, total);
+}
+
+function parseTranscriptHeadOverhead(fd, fileSize) {
+  const text = readSlice(fd, 0, Math.min(fileSize, TRANSCRIPT_HEAD_BYTES));
+  const lines = text.split("\n");
+  let firstUserChars = 0;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    let obj;
+    try { obj = JSON.parse(line); } catch { continue; }
+    if (obj?.type === "USER_INPUT" && typeof obj.content === "string") {
+      firstUserChars += obj.content.length;
+    } else if (obj?.type === "PLANNER_RESPONSE") {
+      const totalIn = (Number(obj.input_tokens) || 0) + (Number(obj.cache_read_tokens) || 0);
+      if (totalIn > 0) {
+        const userEst = Math.min(Math.round(totalIn * 0.5), estimateTokensFromChars(firstUserChars));
+        return Math.max(0, totalIn - userEst);
+      }
+    }
+  }
+  return null;
+}
+
+function resolveTranscriptPath(input) {
+  const raw = typeof input?.transcript_path === "string" ? input.transcript_path.trim() : "";
+  const candidates = [];
+  if (raw) {
+    candidates.push(raw);
+    // agy CLI v1.5.x may emit `.gemini/antigravity/brain/...` while writing to `.gemini/antigravity-cli/brain/...`.
+    const cliAlt = raw.replace(/([\\/]\.gemini[\\/])antigravity([\\/]brain[\\/])/i, "$1antigravity-cli$2");
+    if (cliAlt !== raw) candidates.push(cliAlt);
+  }
+  const cid = typeof (input?.conversation_id || input?.session_id) === "string"
+    ? String(input.conversation_id || input.session_id).trim()
+    : "";
+  if (cid && !/[\\/]/.test(cid) && cid !== "." && cid !== "..") {
+    const derived = path.join(
+      os.homedir(), ".gemini", "antigravity-cli", "brain", cid, ".system_generated", "logs", "transcript.jsonl",
+    );
+    if (!candidates.includes(derived)) candidates.push(derived);
+  }
+  for (const p of candidates) {
+    try {
+      if (fs.statSync(p).isFile()) return p;
+    } catch {}
+  }
+  if (raw) {
+    const cliAlt = raw.replace(/([\\/]\.gemini[\\/])antigravity([\\/]brain[\\/])/i, "$1antigravity-cli$2");
+    return cliAlt !== raw ? cliAlt : raw;
+  }
+  return candidates[0] || "";
+}
+
+function inspectTranscript(transcriptPath, prevMeta) {
+  if (typeof transcriptPath !== "string" || !transcriptPath.trim()) return null;
+  let stat;
+  try { stat = fs.statSync(transcriptPath); } catch { return null; }
+  if (!stat.isFile() || stat.size === 0) return null;
+  if (
+    prevMeta &&
+    prevMeta.path === transcriptPath &&
+    prevMeta.size === stat.size &&
+    prevMeta.mtimeMs === stat.mtimeMs
+  ) {
+    return prevMeta;
+  }
+
+  let fd;
+  try {
+    fd = fs.openSync(transcriptPath, "r");
+    let lastPlanner = null;
+    let lastCheckpoint = null;
+    let trailingChars = 0;
+    let tailBytes = Math.min(stat.size, TRANSCRIPT_TAIL_BYTES);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const offset = stat.size - tailBytes;
+      const lines = readSlice(fd, offset, tailBytes).split("\n");
+      if (offset > 0) lines.shift();
+      lastPlanner = null;
+      lastCheckpoint = null;
+      trailingChars = 0;
+      let parsed = 0;
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const raw = lines[i].trim();
+        if (!raw) continue;
+        let obj;
+        try { obj = JSON.parse(raw); } catch { continue; }
+        parsed++;
+        const type = obj?.type;
+        const status = obj?.status;
+        const stepIndex = typeof obj?.step_index === "number" ? obj.step_index : -1;
+        if (type === "PLANNER_RESPONSE" && (!status || status === "DONE")) {
+          const tokens = (Number(obj.input_tokens) || 0) + (Number(obj.cache_read_tokens) || 0);
+          lastPlanner = {stepIndex, tokens, outputTokens: Number(obj.output_tokens) || 0};
+          break;
+        }
+        if (type === "CHECKPOINT" && status === "DONE" && !lastCheckpoint) {
+          lastCheckpoint = {
+            stepIndex,
+            preTokens: (Number(obj.input_tokens) || 0) + (Number(obj.cache_read_tokens) || 0),
+            outputTokens: Number(obj.output_tokens) || 0,
+            contentLen: typeof obj.content === "string" ? obj.content.length : 0,
+          };
+          continue;
+        }
+        if (!lastPlanner && !lastCheckpoint && typeof obj?.content === "string") {
+          trailingChars += obj.content.length;
+        }
+      }
+      if (parsed > 0 || tailBytes >= stat.size || tailBytes >= TRANSCRIPT_TAIL_MAX_BYTES) break;
+      tailBytes = Math.min(stat.size, TRANSCRIPT_TAIL_MAX_BYTES);
+    }
+
+    let baseOverhead = prevMeta?.path === transcriptPath && Number.isFinite(prevMeta.baseOverhead)
+      ? prevMeta.baseOverhead
+      : null;
+    if (lastCheckpoint && !Number.isFinite(baseOverhead)) {
+      baseOverhead = parseTranscriptHeadOverhead(fd, stat.size);
+    }
+
+    return {
+      path: transcriptPath,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      lastPlanner,
+      lastCheckpoint,
+      trailingChars,
+      baseOverhead,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function resolveContextPercent(rawCtx, transcriptInfo, session) {
+  const ctx = rawCtx && typeof rawCtx === "object" ? rawCtx : {};
+  const measured = ctx.measured !== undefined
+    ? Boolean(ctx.measured)
+    : ctx.context_window_size !== 0 && !(ctx.current_usage === null && !ctx.used_percentage);
+  const rawPct = measured && typeof ctx.used_percentage === "number" && Number.isFinite(ctx.used_percentage)
+    ? ctx.used_percentage
+    : null;
+  if (rawPct === null) return null;
+
+  const cuTokens = Number.isFinite(ctx.current_usage_tokens)
+    ? ctx.current_usage_tokens
+    : ctx.current_usage && typeof ctx.current_usage === "object"
+      ? (Number(ctx.current_usage.input_tokens) || 0) +
+        (Number(ctx.current_usage.cache_read_input_tokens) || 0) +
+        (Number(ctx.current_usage.cache_creation_input_tokens) || 0)
+      : 0;
+
+  // Completed CHECKPOINT after the last PLANNER_RESPONSE (manual /compact or auto-compact).
+  if (transcriptInfo?.lastCheckpoint) {
+    const cp = transcriptInfo.lastCheckpoint;
+    const preTokens = cp.preTokens || transcriptInfo.lastPlanner?.tokens || cuTokens;
+    const summaryTokens = cp.outputTokens || estimateTokensFromChars(cp.contentLen);
+    const baseOverhead = Number.isFinite(transcriptInfo.baseOverhead)
+      ? transcriptInfo.baseOverhead
+      : Math.min(15000, Math.round(preTokens * 0.05));
+    const postTokens = baseOverhead + summaryTokens + estimateTokensFromChars(transcriptInfo.trailingChars);
+
+    if (preTokens > 0 && postTokens > 0 && postTokens < preTokens && rawPct > 0) {
+      let stale = false;
+      let refTokens = preTokens;
+      if (cuTokens > 0) {
+        stale = cuTokens >= preTokens * 0.75 && cuTokens > postTokens * 1.25;
+        refTokens = cuTokens;
+      } else if (Number.isFinite(ctx.context_window_size) && ctx.context_window_size > 0) {
+        const minStalePct = (preTokens / ctx.context_window_size) * 100 * 0.85;
+        stale = rawPct >= minStalePct && preTokens > postTokens * 1.25;
+      } else {
+        stale = preTokens > postTokens * 1.5 && rawPct > 10;
+      }
+      if (stale) {
+        const estimated = (rawPct * postTokens) / refTokens;
+        if (estimated < rawPct) return Math.max(1, Math.min(rawPct, estimated));
+      }
+    }
+    return rawPct;
+  }
+
+  // Rewind within the same conversation where transcript step_index strictly decreased
+  // while native used_percentage still holds the pre-rewind reading.
+  const anchor = session?.rewindAnchor;
+  if (
+    anchor &&
+    transcriptInfo?.lastPlanner &&
+    transcriptInfo.path === anchor.transcriptPath &&
+    transcriptInfo.lastPlanner.stepIndex === anchor.rewoundStep &&
+    anchor.preTokens > 0 &&
+    transcriptInfo.lastPlanner.tokens > 0 &&
+    Math.abs(rawPct - anchor.rawUsedPct) < 0.5
+  ) {
+    const estimated = (rawPct * transcriptInfo.lastPlanner.tokens) / anchor.preTokens;
+    return Math.max(1, Math.min(rawPct, estimated));
+  }
+
+  return rawPct;
+}
+
+function emptyQuotaStore() {
+  return {
+    version: QUOTA_STORE_VERSION,
+    buckets: {},
+    lastNativeChangeAt: 0,
+    lastFetchAt: 0,
+    nextAllowedFetchAt: 0,
+    consecutiveFailures: 0,
+    fetchHistory: [],
+  };
+}
+
+function readQuotaStore(file) {
+  if (!file) return emptyQuotaStore();
+  try {
+    const saved = JSON.parse(read(file));
+    if (!saved || typeof saved !== "object" || saved.version !== QUOTA_STORE_VERSION) return emptyQuotaStore();
+    return {
+      version: QUOTA_STORE_VERSION,
+      buckets: saved.buckets && typeof saved.buckets === "object" ? saved.buckets : {},
+      lastNativeChangeAt: Number.isFinite(saved.lastNativeChangeAt) ? saved.lastNativeChangeAt : 0,
+      lastFetchAt: Number.isFinite(saved.lastFetchAt) ? saved.lastFetchAt : 0,
+      nextAllowedFetchAt: Number.isFinite(saved.nextAllowedFetchAt) ? saved.nextAllowedFetchAt : 0,
+      consecutiveFailures: Number.isFinite(saved.consecutiveFailures) ? saved.consecutiveFailures : 0,
+      fetchHistory: Array.isArray(saved.fetchHistory) ? saved.fetchHistory.filter(Number.isFinite) : [],
+    };
+  } catch {
+    return emptyQuotaStore();
+  }
+}
+
+function writeQuotaStore(file, store) {
+  if (!file) return false;
+  try {
+    return writeChanged(file, JSON.stringify(store));
+  } catch {
+    return false;
+  }
+}
+
+function sharedQuotaPathFor(input) {
+  const email = typeof input?.email === "string" ? input.email.trim().toLowerCase() : "";
+  if (email) {
+    const tier = typeof input?.plan_tier === "string" ? input.plan_tier.trim().toLowerCase() : "";
+    const dir =
+      process.env.AGY_STATUS_BAR_CACHE_DIR ||
+      path.join(os.homedir(), ".gemini", "antigravity-cli", "status-bar", "cache");
+    return path.join(dir, `quota-${stamp(`acct:${email}|${tier}`)}.json`);
+  }
+  return cache ? cache + ".quota" : "";
+}
+
+function isNewerBucket(candidate, baseline, now, {authoritative = false, nativeIncreased = false} = {}) {
+  if (!candidate || !Number.isFinite(candidate.remaining_fraction)) return false;
+  if (!baseline || !Number.isFinite(baseline.remaining_fraction)) return true;
+
+  const baseReset = baseline.reset || 0;
+  const candReset = candidate.reset || 0;
+  const baseExpired = baseReset > 0 && baseReset <= now;
+  const candExpired = candReset > 0 && candReset <= now;
+
+  if (baseExpired && !candExpired) return true;
+  if (!baseExpired && candExpired) return false;
+
+  if (baseReset > 0 && candReset > 0 && candReset !== baseReset) {
+    return candReset > baseReset;
+  }
+
+  const candObs = candidate.observedAt || 0;
+  const baseObs = baseline.observedAt || 0;
+
+  if (baseReset === 0 && candReset > now) {
+    if ((baseline.source === "usage" || baseline.fresh) && baseObs > candObs) return false;
+    return true;
+  }
+  if (candReset === 0 && baseReset > now) {
+    return (authoritative || nativeIncreased) && candObs > baseObs;
+  }
+
+  if (candidate.remaining_fraction < baseline.remaining_fraction - 1e-6) return true;
+  if (candidate.remaining_fraction > baseline.remaining_fraction + 1e-6) {
+    return (authoritative || nativeIncreased) && candObs > baseObs;
+  }
+  return false;
+}
+
+function readSessionState() {
+  if (!cache) return {};
+  try {
+    const saved = JSON.parse(read(cache + ".session"));
+    return saved && typeof saved === "object" ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSessionState(session) {
+  if (!cache) return;
+  try { writeChanged(cache + ".session", JSON.stringify(session)); } catch {}
+}
+
+function normalizeAllQuotas(quotaObj, now) {
+  const out = {};
+  if (!quotaObj || typeof quotaObj !== "object") return out;
+  for (const [id, raw] of Object.entries(quotaObj)) {
+    if (!/-(5h|weekly)$/.test(id)) continue;
+    const b = normalizedBucket(raw, now);
+    if (b) out[id] = b;
+  }
+  return out;
+}
+
+function snapshot(input, now, transcriptInfo, session, sharedQuotaPath, transcriptPath) {
+  // Cache only fields that determine this pane's display and local/shared refresh hooks.
   const model = input.model && {display_name: input.model.display_name, id: input.model.id, effort: input.model.effort};
-  const ctx = input.context_window || {};
-  const ready = ctx.context_window_size !== 0 && !(ctx.current_usage === null && !ctx.used_percentage);
-  const state = {terminal_width: input.terminal_width, cycle_mode: input.cycle_mode,
-    model, cwd: dirName(input.workspace?.current_dir || input.cwd),
-    context_window: {used_percentage: ready && Number.isFinite(ctx.used_percentage) ? Math.round(ctx.used_percentage) : null}, quota: {}};
+  const ctx = input.context_window && typeof input.context_window === "object" ? input.context_window : {};
+  const measured = ctx.context_window_size !== 0 && !(ctx.current_usage === null && !ctx.used_percentage);
+  const cu = ctx.current_usage && typeof ctx.current_usage === "object" ? ctx.current_usage : null;
+  const cuTokens = cu
+    ? (Number(cu.input_tokens) || 0) +
+      (Number(cu.cache_read_input_tokens) || 0) +
+      (Number(cu.cache_creation_input_tokens) || 0)
+    : 0;
+  const rawContext = {
+    measured,
+    context_window_size: Number.isFinite(ctx.context_window_size) ? ctx.context_window_size : undefined,
+    used_percentage: measured && Number.isFinite(ctx.used_percentage) ? ctx.used_percentage : null,
+    current_usage_tokens: cuTokens,
+  };
+  const effectivePct = resolveContextPercent(rawContext, transcriptInfo, session);
+  const state = {
+    terminal_width: input.terminal_width,
+    cycle_mode: input.cycle_mode,
+    model,
+    cwd: dirName(input.workspace?.current_dir || input.cwd),
+    context_window: {used_percentage: effectivePct !== null ? Math.round(effectivePct) : null},
+    raw_context_window: rawContext,
+    quota: {},
+    has_quota: Boolean(input.quota && typeof input.quota === "object" && Object.keys(input.quota).length > 0),
+    transcript_path: transcriptPath || "",
+    shared_quota_path: sharedQuotaPath || "",
+    native_quota_at: session?.nativeQuotaAt || 0,
+    turn_work_at: session?.turnWorkAt || 0,
+    post_turn_at: session?.postTurnAt || 0,
+  };
   const prefix = quotaPrefix(input);
   if (prefix) {
     for (const suffix of ["5h", "weekly"]) {
       const id = `${prefix}-${suffix}`;
-      const bucket = normalizedBucket(input.quota?.[id]);
+      const bucket = normalizedBucket(input.quota?.[id], now);
       if (bucket) state.quota[id] = bucket;
     }
   }
   return state;
 }
-function overrides() {
-  try {
-    const saved = JSON.parse(read(cache + ".quota"));
-    return saved && typeof saved === "object" ? saved : {};
-  } catch { return {}; }
+
+function recentFetchHistory(store, now) {
+  const cutoff = now - 3600;
+  return (store.fetchHistory || []).filter((t) => Number.isFinite(t) && t > cutoff && t <= now + 60);
 }
-function effectiveBucket(original, answer) {
-  // Native data wins as soon as its window or reading changes. This also lets
-  // a single reset lookup refresh its still-open sibling without hiding a later
-  // native update that arrived while the query was running.
-  return original.reset && answer?.forReset === original.reset &&
-    answer.forFraction === original.remaining_fraction ? answer.bucket : original;
-}
-function presentation(state, confirmed, now = Date.now() / 1000) {
+
+function presentation(state, store, now = Date.now() / 1000, transcriptInfo = null, session = null) {
+  const effectivePct = state.raw_context_window
+    ? resolveContextPercent(state.raw_context_window, transcriptInfo, session)
+    : state.context_window?.used_percentage ?? null;
+  const context_window = {used_percentage: effectivePct !== null ? Math.round(effectivePct) : null};
+
+  const buckets = store?.buckets || {};
   const quota = {};
-  let due = 0;
-  for (const [id, original] of Object.entries(state.quota)) {
-    const bucket = effectiveBucket(original, confirmed[id]);
-    quota[id] = bucket.reset && bucket.reset <= now ? {pending: true} : bucket;
-    if (bucket.reset && (!due || bucket.reset < due)) due = bucket.reset;
+  let expiryDue = 0;
+  let hasExpired = false;
+  const prefix = quotaPrefix(state);
+  const ids = new Set(Object.keys(state.quota || {}));
+  if (prefix && state.has_quota) {
+    for (const suffix of ["5h", "weekly"]) {
+      const id = `${prefix}-${suffix}`;
+      if (!ids.has(id) && buckets[id] && (!buckets[id].reset || buckets[id].reset > now)) {
+        ids.add(id);
+      }
+    }
   }
-  const line = safeLine(formatStatus({...state, quota}));
+
+  for (const id of ids) {
+    const rawOriginal = state.quota?.[id] || null;
+    const original = rawOriginal ? {...rawOriginal, observedAt: state.native_quota_at || 0} : null;
+    const shared = buckets[id] || null;
+    const bucket = original
+      ? (isNewerBucket(shared, original, now, {authoritative: shared?.source === "usage"}) ? shared : original)
+      : shared;
+    if (!bucket) continue;
+    const expired = bucket.reset > 0 && bucket.reset <= now;
+    quota[id] = expired ? {pending: true} : bucket;
+    if (expired) hasExpired = true;
+    if (bucket.reset > 0 && (!expiryDue || bucket.reset < expiryDue)) expiryDue = bucket.reset;
+  }
+
+  const history = recentFetchHistory(store || emptyQuotaStore(), now);
+  const hourCappedUntil = history.length >= MAX_FETCHES_PER_HOUR ? Math.ceil(history[0] + 3600) : 0;
+  if (hasExpired) {
+    expiryDue = Math.max(
+      expiryDue,
+      store?.nextAllowedFetchAt || 0,
+      store?.lastFetchAt ? store.lastFetchAt + GLOBAL_MIN_INTERVAL_S : 0,
+      hourCappedUntil,
+    );
+  }
+
+  let postDue = 0;
+  if (
+    !hasExpired &&
+    state.post_turn_at > 0 &&
+    ids.size > 0 &&
+    (store?.lastNativeChangeAt || 0) < (state.turn_work_at || 0) &&
+    (store?.lastFetchAt || 0) < (state.turn_work_at || 0) &&
+    history.length < MAX_FETCHES_PER_HOUR
+  ) {
+    postDue = Math.ceil(Math.max(
+      state.post_turn_at,
+      (store?.lastNativeChangeAt || 0) + NATIVE_FRESH_GRACE_S,
+      (store?.lastFetchAt || 0) + POST_TURN_COOLDOWN_S,
+      store?.nextAllowedFetchAt || 0,
+    ));
+  }
+
+  let due = 0;
+  if (expiryDue > 0 && postDue > 0) due = Math.min(expiryDue, postDue);
+  else due = expiryDue || postDue;
+
+  const line = safeLine(formatStatus({...state, context_window, quota}));
   return {line, due, tmux: tmuxFormat(line)};
+}
+
+function updateSessionAndQuota(input, now, transcriptInfo, sharedQuotaPath, transcriptPath) {
+  const prev = readSessionState();
+  const prevRawQuota = prev.rawQuota && typeof prev.rawQuota === "object" ? prev.rawQuota : {};
+  const allNative = normalizeAllQuotas(input.quota, now);
+
+  let store = readQuotaStore(sharedQuotaPath);
+  let storeChanged = false;
+  let anyNativeChanged = false;
+  let storeBucketUpdated = false;
+  for (const [id, curr] of Object.entries(allNative)) {
+    const old = prevRawQuota[id];
+    const changed = Boolean(old && (Math.abs(old.remaining_fraction - curr.remaining_fraction) > 1e-6 || old.reset !== curr.reset));
+    const increased = Boolean(old && curr.remaining_fraction > old.remaining_fraction + 1e-6 && curr.reset === old.reset);
+    if (changed) anyNativeChanged = true;
+    const candidate = {...curr, observedAt: now, source: "native", fresh: changed};
+    if (isNewerBucket(candidate, store.buckets[id], now, {nativeIncreased: increased})) {
+      store.buckets[id] = {remaining_fraction: curr.remaining_fraction, reset: curr.reset, observedAt: now, source: "native"};
+      storeChanged = true;
+      storeBucketUpdated = true;
+    }
+  }
+  if (anyNativeChanged || storeBucketUpdated) {
+    store.lastNativeChangeAt = Math.max(store.lastNativeChangeAt || 0, now);
+    storeChanged = true;
+  }
+  if (storeChanged && sharedQuotaPath) {
+    writeQuotaStore(sharedQuotaPath, store);
+  }
+
+  const ctx = input.context_window && typeof input.context_window === "object" ? input.context_window : {};
+  const rawUsedPct = typeof ctx.used_percentage === "number" && Number.isFinite(ctx.used_percentage)
+    ? ctx.used_percentage
+    : null;
+  const tPath = transcriptPath || "";
+  const sameTranscript = Boolean(tPath && prev.transcript?.path === tPath);
+  const currPlannerStep = transcriptInfo?.lastPlanner?.stepIndex ?? -1;
+  const currPlannerTokens = transcriptInfo?.lastPlanner?.tokens ?? 0;
+  const currCheckpointStep = transcriptInfo?.lastCheckpoint?.stepIndex ?? -1;
+
+  // Detect and maintain rewind anchor until native used_percentage updates or a new turn advances stepIndex.
+  let rewindAnchor = null;
+  if (
+    sameTranscript &&
+    !transcriptInfo?.lastCheckpoint &&
+    currPlannerStep >= 0 &&
+    rawUsedPct !== null
+  ) {
+    if (
+      prev.rewindAnchor &&
+      prev.rewindAnchor.transcriptPath === tPath &&
+      prev.rewindAnchor.rewoundStep === currPlannerStep &&
+      Math.abs(rawUsedPct - prev.rewindAnchor.rawUsedPct) < 0.5
+    ) {
+      rewindAnchor = prev.rewindAnchor;
+    } else if (
+      Number.isFinite(prev.lastPlannerStep) &&
+      prev.lastPlannerStep > currPlannerStep &&
+      Number.isFinite(prev.lastPlannerTokens) &&
+      prev.lastPlannerTokens > 0 &&
+      currPlannerTokens > 0 &&
+      currPlannerTokens < prev.lastPlannerTokens * 0.85 &&
+      Number.isFinite(prev.rawUsedPct) &&
+      Math.abs(rawUsedPct - prev.rawUsedPct) < 0.5
+    ) {
+      rewindAnchor = {
+        transcriptPath: tPath,
+        rewoundStep: currPlannerStep,
+        preTokens: prev.lastPlannerTokens,
+        rawUsedPct: prev.rawUsedPct,
+      };
+    }
+  }
+
+  const agentState = typeof input.agent_state === "string" ? input.agent_state.trim().toLowerCase() : "";
+  const isWorking = WORKING_STATES.has(agentState);
+  const wasWorking = WORKING_STATES.has(prev.lastAgentState || "");
+  const pctChanged = rawUsedPct !== null && Number.isFinite(prev.rawUsedPct) && Math.abs(rawUsedPct - prev.rawUsedPct) >= 0.05;
+  const stepAdvanced = sameTranscript && currPlannerStep > (prev.lastPlannerStep ?? -1);
+  const checkpointAdvanced = sameTranscript && currCheckpointStep > (prev.lastCheckpointStep ?? -1);
+  const workChanged = pctChanged || stepAdvanced || checkpointAdvanced;
+
+  let turnWorkAt = prev.turnWorkAt || 0;
+  let postTurnAt = prev.postTurnAt || 0;
+  if (!sameTranscript && tPath && prev.transcript?.path) {
+    turnWorkAt = 0;
+    postTurnAt = 0;
+  }
+  if (isWorking) {
+    turnWorkAt = now;
+    postTurnAt = 0;
+  } else if (agentState === "idle") {
+    if (wasWorking || workChanged) {
+      turnWorkAt = now;
+      postTurnAt = now + POST_TURN_DELAY_S;
+    }
+  }
+  if (
+    anyNativeChanged ||
+    (turnWorkAt > 0 && (store.lastNativeChangeAt || 0) >= turnWorkAt) ||
+    (turnWorkAt > 0 && (store.lastFetchAt || 0) >= turnWorkAt)
+  ) {
+    postTurnAt = 0;
+  }
+
+  const nextSession = {
+    transcript: transcriptInfo,
+    rawQuota: allNative,
+    nativeQuotaAt: anyNativeChanged || !prev.nativeQuotaAt ? now : prev.nativeQuotaAt,
+    lastAgentState: agentState || prev.lastAgentState || "",
+    turnWorkAt,
+    postTurnAt,
+    lastPlannerStep: currPlannerStep >= 0 ? currPlannerStep : (sameTranscript ? prev.lastPlannerStep ?? -1 : -1),
+    lastPlannerTokens: currPlannerTokens > 0 ? currPlannerTokens : (sameTranscript ? prev.lastPlannerTokens ?? 0 : 0),
+    rawUsedPct,
+    lastCheckpointStep: currCheckpointStep >= 0 ? currCheckpointStep : (sameTranscript ? prev.lastCheckpointStep ?? -1 : -1),
+    rewindAnchor,
+  };
+  writeSessionState(nextSession);
+  return {store, session: nextSession};
 }
 
 // Native callbacks are the sole writer of footer. A renewal writes a separate
 // presentation keyed to that exact native record, even if a resize or turn
 // completes while the service request is in flight.
 function terminalFooter(input) {
-  const state = snapshot(input);
-  const view = presentation(state, scheduled ? overrides() : {});
+  const now = Math.floor(Date.now() / 1000);
+  const prevSession = readSessionState();
+  const transcriptPath = resolveTranscriptPath(input);
+  const transcriptInfo = inspectTranscript(transcriptPath, prevSession.transcript);
+  const sharedQuotaPath = sharedQuotaPathFor(input);
+  const {store, session} = updateSessionAndQuota(input, now, transcriptInfo, sharedQuotaPath, transcriptPath);
+  const state = snapshot(input, now, transcriptInfo, session, sharedQuotaPath, transcriptPath);
+  const view = presentation(state, store, now, transcriptInfo, session);
   if (!wrapped && !compact) return view.line;
   if (compact) {
     const data = JSON.stringify(state);
     const key = stamp(data + "\n" + view.line);
-    const record = [state.terminal_width, view.line, key, view.due, view.tmux, data].join("\n");
+    const record = [
+      state.terminal_width,
+      view.line,
+      key,
+      view.due,
+      view.tmux,
+      data,
+      state.transcript_path,
+      state.shared_quota_path,
+    ].join("\n");
     const changed = writeChanged(cache, record);
     if (scheduled || !changed) return view.line + "⠀";
   }
@@ -318,49 +883,186 @@ function terminalFooter(input) {
   return compact ? view.line + "⠀" : result.status === 0 ? "⠀" : view.line;
 }
 
-function renew(command, flags) {
-  const native = () => {
-    const [, , key, , , json] = read(cache).split("\n");
-    return {key, state: JSON.parse(json)};
-  };
-  const first = native();
-  const confirmed = overrides();
-  const now = Date.now() / 1000;
-  const expired = Object.entries(first.state.quota).filter(([id, bucket]) => {
-    const effective = effectiveBucket(bucket, confirmed[id]);
-    return effective.reset && effective.reset <= now;
-  });
-  if (expired.length) {
-    // The official CLI gets both windows in one metadata request. Keep it off
-    // the UI thread; timeouts and stale service results are retried by the PTY.
-    const reply = spawnSync(command, [...flags, "usage", "--json"], {
-      windowsHide: true, encoding: "utf8", timeout: 20000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 1024 * 1024
-    });
-    if (reply.status === 0) {
-      let groups;
-      try { groups = JSON.parse((reply.stdout || "").replace(/^\uFEFF/, ""))?.command?.data?.groups; } catch {}
-      if (Array.isArray(groups)) {
-        const buckets = new Map(groups.flatMap(g => Array.isArray(g.buckets) ? g.buckets.map(b => [b.id, b]) : []));
-        for (const [id, original] of Object.entries(first.state.quota)) {
-          const bucket = normalizedBucket(buckets.get(id));
-          if (original.reset && bucket && (!bucket.reset || bucket.reset > Date.now() / 1000)) {
-            confirmed[id] = {forReset: original.reset, forFraction: original.remaining_fraction, bucket};
-          }
+function acquireLock(lockPath) {
+  if (!lockPath) return () => {};
+  fs.mkdirSync(path.dirname(lockPath), {recursive: true});
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = fs.openSync(lockPath, "wx", 0o600);
+      try { fs.writeFileSync(fd, `${process.pid}\n${Date.now()}\n`); } finally { fs.closeSync(fd); }
+      return () => { try { fs.rmSync(lockPath, {force: true}); } catch {} };
+    } catch (err) {
+      if (err?.code !== "EEXIST") return null;
+      try {
+        const stat = fs.statSync(lockPath);
+        if (Date.now() - stat.mtimeMs > LOCK_STALE_S * 1000) {
+          fs.rmSync(lockPath, {force: true});
+          continue;
         }
-        writeChanged(cache + ".quota", JSON.stringify(confirmed));
+      } catch {
+        continue;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+function readNativeRecord() {
+  const parts = read(cache).split("\n");
+  if (parts.length < 6 || !parts[5]) return null;
+  return {key: parts[2], state: JSON.parse(parts[5])};
+}
+
+function writeRenewedFromLocal(now = Math.floor(Date.now() / 1000)) {
+  const rec = readNativeRecord();
+  if (!rec) return;
+  const session = readSessionState();
+  const transcriptInfo = inspectTranscript(rec.state.transcript_path, session.transcript);
+  if (transcriptInfo && cache) {
+    const currStep = transcriptInfo.lastPlanner?.stepIndex ?? -1;
+    const currTokens = transcriptInfo.lastPlanner?.tokens ?? 0;
+    const rawPct = rec.state.raw_context_window?.used_percentage;
+    if (
+      !transcriptInfo.lastCheckpoint &&
+      currStep >= 0 &&
+      Number.isFinite(session.lastPlannerStep) &&
+      session.lastPlannerStep > currStep &&
+      Number.isFinite(session.lastPlannerTokens) &&
+      session.lastPlannerTokens > 0 &&
+      currTokens > 0 &&
+      currTokens < session.lastPlannerTokens * 0.85 &&
+      Number.isFinite(rawPct)
+    ) {
+      session.rewindAnchor = {
+        transcriptPath: transcriptInfo.path,
+        rewoundStep: currStep,
+        preTokens: session.lastPlannerTokens,
+        rawUsedPct: rawPct,
+      };
+    }
+    session.transcript = transcriptInfo;
+    writeSessionState(session);
+  }
+  const store = readQuotaStore(rec.state.shared_quota_path || (cache + ".quota"));
+  const view = presentation(rec.state, store, now, transcriptInfo, session);
+  writeChanged(cache + ".renewed", [rec.key, view.line, view.due, view.tmux].join("\n"));
+}
+
+function shouldFetchQuota(state, store, now) {
+  const expired = Object.entries(state.quota || {}).filter(([id, bucket]) => {
+    const shared = store.buckets[id];
+    const effective = isNewerBucket(shared, bucket, now, {authoritative: shared?.source === "usage"})
+      ? shared
+      : bucket;
+    return effective.reset > 0 && effective.reset <= now;
+  });
+  const history = recentFetchHistory(store, now);
+  if (history.length >= MAX_FETCHES_PER_HOUR) return {need: false, expired};
+  if (now < (store.nextAllowedFetchAt || 0)) return {need: false, expired};
+  if (store.lastFetchAt > 0 && now - store.lastFetchAt < GLOBAL_MIN_INTERVAL_S) return {need: false, expired};
+  if (expired.length > 0) return {need: true, kind: "expired", expired};
+
+  const needsPostTurn =
+    state.post_turn_at > 0 &&
+    Object.keys(state.quota || {}).length > 0 &&
+    now >= state.post_turn_at &&
+    (store.lastNativeChangeAt || 0) < (state.turn_work_at || 0) &&
+    (store.lastFetchAt || 0) < (state.turn_work_at || 0) &&
+    now - (store.lastNativeChangeAt || 0) >= NATIVE_FRESH_GRACE_S &&
+    now - (store.lastFetchAt || 0) >= POST_TURN_COOLDOWN_S;
+  if (needsPostTurn) return {need: true, kind: "post-turn", expired: []};
+  return {need: false, expired: []};
+}
+
+function renew(command, flags) {
+  const first = readNativeRecord();
+  if (!first) return;
+  const quotaFile = first.state.shared_quota_path || (cache + ".quota");
+  const now = Math.floor(Date.now() / 1000);
+  const initialStore = readQuotaStore(quotaFile);
+  const initialCheck = shouldFetchQuota(first.state, initialStore, now);
+
+  if (initialCheck.need && command) {
+    const release = acquireLock(quotaFile + ".lock");
+    if (release) {
+      try {
+        // Double-check after acquiring the cross-process lock.
+        const store = readQuotaStore(quotaFile);
+        const checkNow = Math.floor(Date.now() / 1000);
+        const check = shouldFetchQuota(first.state, store, checkNow);
+        if (check.need) {
+          store.lastFetchAt = checkNow;
+          store.fetchHistory = [...recentFetchHistory(store, checkNow), checkNow];
+
+          // The official CLI gets all groups in one metadata request. Keep it off
+          // the UI thread; global lock, cooldown, backoff and hourly cap prevent abuse.
+          const reply = spawnSync(command, [...flags, "usage", "--json"], {
+            windowsHide: true, encoding: "utf8", timeout: 20000, killSignal: "SIGKILL",
+            stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1024 * 1024,
+          });
+          let groups = null;
+          if (reply.status === 0) {
+            try { groups = JSON.parse((reply.stdout || "").replace(/^\uFEFF/, ""))?.command?.data?.groups; } catch {}
+          }
+          const doneNow = Math.floor(Date.now() / 1000);
+          let resolvedAllExpired = true;
+          if (Array.isArray(groups)) {
+            const buckets = new Map(
+              groups.flatMap((g) => (Array.isArray(g.buckets) ? g.buckets.map((b) => [b.id, b]) : [])),
+            );
+            for (const [id, rawBucket] of buckets.entries()) {
+              const bucket = normalizedBucket(rawBucket, doneNow);
+              if (bucket && (!bucket.reset || bucket.reset > doneNow)) {
+                store.buckets[id] = {
+                  remaining_fraction: bucket.remaining_fraction,
+                  reset: bucket.reset,
+                  observedAt: doneNow,
+                  source: "usage",
+                };
+              }
+            }
+            for (const [id] of check.expired) {
+              const updated = store.buckets[id];
+              if (!updated || (updated.reset > 0 && updated.reset <= doneNow)) {
+                resolvedAllExpired = false;
+              }
+            }
+            if (check.kind === "post-turn" || resolvedAllExpired) {
+              store.consecutiveFailures = 0;
+              store.nextAllowedFetchAt = doneNow + GLOBAL_MIN_INTERVAL_S;
+            } else {
+              store.consecutiveFailures = (store.consecutiveFailures || 0) + 1;
+              const delay = Math.min(
+                EXPIRED_RETRY_MAX_S,
+                EXPIRED_RETRY_BASE_S * Math.pow(2, store.consecutiveFailures - 1),
+              );
+              store.nextAllowedFetchAt = doneNow + delay;
+            }
+          } else {
+            store.consecutiveFailures = (store.consecutiveFailures || 0) + 1;
+            const delay = Math.min(
+              EXPIRED_RETRY_MAX_S,
+              EXPIRED_RETRY_BASE_S * Math.pow(2, store.consecutiveFailures - 1),
+            );
+            store.nextAllowedFetchAt = doneNow + delay;
+          }
+          writeQuotaStore(quotaFile, store);
+        }
+      } finally {
+        release();
       }
     }
   }
-  const {key, state} = native();
-  const view = presentation(state, confirmed);
-  writeChanged(cache + ".renewed", [key, view.line, view.due, view.tmux].join("\n"));
+  writeRenewedFromLocal(Math.floor(Date.now() / 1000));
 }
 
 export function runStatusBar() {
   let input;
   try {
-    if (process.argv[2] === "--refresh-expired") {
+    if (process.argv[2] === "--refresh-local") {
+      if (scheduled) writeRenewedFromLocal();
+    } else if (process.argv[2] === "--refresh-expired") {
       if (scheduled) renew(process.argv[3], process.argv.slice(4));
     } else {
       input = JSON.parse(fs.readFileSync(0, "utf8").replace(/^\uFEFF/, "").trim() || "{}");
