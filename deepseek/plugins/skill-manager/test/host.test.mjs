@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { normalizeSkillPath, skillId } from '../src/skill.js';
 
@@ -280,10 +280,11 @@ test('resolves provenance for symlinked skills inside ~/.agents/skills and suppo
 
 test('trims whitespace in DSH_AGENTS_HOME including tilde paths', async () => {
   const { resolveAgentsHome } = await import('../src/index.js');
-  assert.equal(resolveAgentsHome('   ', '/home/tester'), '/home/tester/.agents');
-  assert.equal(resolveAgentsHome('  ~  ', '/home/tester'), '/home/tester');
-  assert.equal(resolveAgentsHome('  ~/custom-agents  ', '/home/tester'), '/home/tester/custom-agents');
-  assert.equal(resolveAgentsHome('  /opt/agents  ', '/home/tester'), '/opt/agents');
+  const home = resolve('tester-home');
+  assert.equal(resolveAgentsHome('   ', home), join(home, '.agents'));
+  assert.equal(resolveAgentsHome('  ~  ', home), home);
+  assert.equal(resolveAgentsHome('  ~/custom-agents  ', home), join(home, 'custom-agents'));
+  assert.equal(resolveAgentsHome(`  ${join(home, 'opt-agents')}  `, home), resolve(join(home, 'opt-agents')));
 });
 
 test('maps skills.get failures and aborted requests cleanly to unavailable (503) instead of internal (500)', async t => {
