@@ -38,19 +38,22 @@ export function Tooltip({ label, children }) {
   useLayoutEffect(() => {
     if (!open) return;
     const element = bubble.current;
-    const view = element.ownerDocument.defaultView;
+    const target = anchor.current;
+    const view = element?.ownerDocument?.defaultView;
+    if (!element || !target || !view) return;
     const fit = () => {
-      const { width, height } = element.getBoundingClientRect();
+      if (!bubble.current || !anchor.current) return;
+      const { width, height } = bubble.current.getBoundingClientRect();
       const position = placeTooltip(anchor.current.getBoundingClientRect(), width, height, view.innerWidth, view.innerHeight);
-      element.style.left = `${position.left}px`;
-      element.style.top = `${position.top}px`;
-      element.dataset.side = position.side;
-      element.style.visibility = 'visible';
+      bubble.current.style.left = `${position.left}px`;
+      bubble.current.style.top = `${position.top}px`;
+      bubble.current.dataset.side = position.side;
+      bubble.current.style.visibility = 'visible';
     };
     fit();
     const observer = view.ResizeObserver ? new view.ResizeObserver(fit) : null;
     observer?.observe(element);
-    observer?.observe(anchor.current);
+    observer?.observe(target);
     view.addEventListener('resize', fit);
     view.addEventListener('scroll', fit, true);
     return () => {
@@ -61,22 +64,34 @@ export function Tooltip({ label, children }) {
   }, [open, label]);
   const hide = () => setOpen(false);
   const chain = (name, handler) => event => { children.props[name]?.(event); handler(event); };
+  const portalTarget = anchor.current?.ownerDocument?.body;
   return h(Fragment, null, cloneElement(children, {
     ref,
     'aria-describedby': [children.props['aria-describedby'], open ? id : null].filter(Boolean).join(' ') || undefined,
     onPointerEnter: chain('onPointerEnter', event => {
-      const view = event.currentTarget.ownerDocument.defaultView;
-      if (event.pointerType === 'touch' || (view.matchMedia && !view.matchMedia('(any-hover: hover)').matches)) return;
+      const view = event.currentTarget?.ownerDocument?.defaultView;
+      if (!view || event.pointerType === 'touch' || (view.matchMedia && !view.matchMedia('(any-hover: hover)').matches)) return;
       setOpen(true);
     }),
-    onPointerLeave: chain('onPointerLeave', hide),
+    onPointerLeave: chain('onPointerLeave', event => {
+      const doc = event.currentTarget?.ownerDocument;
+      if (!doc || doc.activeElement !== event.currentTarget) pointerFocus.current = false;
+      hide();
+    }),
+    onPointerCancel: chain('onPointerCancel', () => { pointerFocus.current = false; hide(); }),
     onPointerDown: chain('onPointerDown', () => { pointerFocus.current = true; hide(); }),
-    onFocus: chain('onFocus', () => { if (!pointerFocus.current) setOpen(true); }),
+    onFocus: chain('onFocus', () => {
+      if (pointerFocus.current) {
+        pointerFocus.current = false;
+        return;
+      }
+      setOpen(true);
+    }),
     onBlur: chain('onBlur', () => { pointerFocus.current = false; hide(); }),
     onKeyDown: chain('onKeyDown', event => { pointerFocus.current = false; if (event.key === 'Escape') hide(); }),
     onClick: chain('onClick', hide),
-  }), open && createPortal(h('span', {
+  }), open && portalTarget && createPortal(h('span', {
     ref: bubble, id, className: 'dshui_tooltip_bubble', role: 'tooltip', 'data-portal': '',
     style: { visibility: 'hidden' },
-  }, h('span', { className: 'dshui_tooltip_label' }, label)), anchor.current.ownerDocument.body));
+  }, h('span', { className: 'dshui_tooltip_label' }, label)), portalTarget));
 }

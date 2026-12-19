@@ -51,17 +51,66 @@ const MODEL_COLOR = "\x1b[38;2;215;119;87m";
 
 const fg = ([r, g, b], bold = false) => `\x1b[${bold ? "1;" : ""}38;2;${r};${g};${b}m`;
 
-function displayWidth(text) {
-  if (typeof Bun !== "undefined" && typeof Bun.stringWidth === "function") {
-    return Bun.stringWidth(text);
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const ZERO_WIDTH_CLUSTER_RE =
+  /^[\p{Mn}\p{Me}\p{Cf}\p{Cc}\u200B-\u200D\uFE00-\uFE0F\u{E0100}-\u{E01EF}\u1160-\u11FF\uD7B0-\uD7FF]+$/u;
+const EMOJI_PRESENTATION_RE = /\p{Emoji_Presentation}/u;
+const EXTENDED_PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u;
+
+function isFullwidthCodePoint(cp) {
+  if (cp < 0x1100) return false;
+  return (
+    cp <= 0x115f ||
+    cp === 0x2329 ||
+    cp === 0x232a ||
+    (cp >= 0x2e80 && cp <= 0x3247 && cp !== 0x303f) ||
+    (cp >= 0x3250 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0xa4cf) ||
+    (cp >= 0xa960 && cp <= 0xa97c) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff01 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1aff0 && cp <= 0x1b2ff) ||
+    (cp >= 0x1f200 && cp <= 0x1f2ff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  );
+}
+
+function graphemeWidth(seg) {
+  if (!seg || ZERO_WIDTH_CLUSTER_RE.test(seg)) return 0;
+  if (
+    EMOJI_PRESENTATION_RE.test(seg) ||
+    (seg.includes("\uFE0F") && (EXTENDED_PICTOGRAPHIC_RE.test(seg) || seg.includes("\u20E3")))
+  ) {
+    return 2;
   }
-  const plain = text.replace(/\x1b\[[0-9;]*m/g, "");
+  const cp = seg.codePointAt(0);
+  return isFullwidthCodePoint(cp) ? 2 : 1;
+}
+
+function displayWidth(text) {
+  const plain = String(text ?? "").replace(/\x1b\[[0-9;]*m/g, "");
   let w = 0;
-  for (const ch of plain) {
-    const cp = ch.codePointAt(0);
-    w += cp > 0x2e7f && cp !== 0x25ac ? 2 : 1;
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(plain)) {
+    w += graphemeWidth(segment);
   }
   return w;
+}
+
+function truncatePlain(text, maxWidth) {
+  if (maxWidth <= 0) return "";
+  let out = "";
+  let w = 0;
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(text)) {
+    const sw = graphemeWidth(segment);
+    if (w + sw > maxWidth) break;
+    out += segment;
+    w += sw;
+  }
+  return out;
 }
 
 function dirName(p) {
@@ -112,8 +161,8 @@ function renderContextBar(percent, width = BAR_WIDTH) {
 function quotaPrefix(data) {
   const hint = [data?.model?.display_name, data?.model?.id].filter(Boolean).join(" ").toLowerCase();
   if (hint) {
-    if (/claude|sonnet|opus|haiku|gpt|codex|openai|anthropic|\bo[134]\b/.test(hint)) return "3p";
-    if (/gemini|\b(neon|carbon|hydrogen|argon)\b|orchestrator/.test(hint)) return "gemini";
+    if (/claude|sonnet|opus|haiku|gpt|codex|openai|anthropic|(?<![a-z0-9])o[134](?![a-z0-9])/.test(hint)) return "3p";
+    if (/gemini|(?<![a-z0-9])(neon|carbon|hydrogen|argon)(?![a-z0-9])|orchestrator/.test(hint)) return "gemini";
   }
   // Some host versions expose only the active model group's buckets.
   const prefixes = new Set(Object.keys(data?.quota || {}).filter(k => /-(5h|weekly)$/.test(k)).map(k => k.replace(/-(5h|weekly)$/, "")));
@@ -171,6 +220,18 @@ function formatStatus(data) {
   const usedPct = measured && typeof ctx.used_percentage === "number" && Number.isFinite(ctx.used_percentage)
     ? ctx.used_percentage
     : null;
+
+  if (hasWidth && cols < 16) {
+    const pctLabel = usedPct !== null ? renderContextBar(usedPct, 0) : "";
+    if (pctLabel && displayWidth(modeSeg) + 2 + displayWidth(pctLabel) <= cols) {
+      const gap = cols - displayWidth(modeSeg) - displayWidth(pctLabel);
+      return modeSeg + " ".repeat(gap) + pctLabel;
+    }
+    if (pctLabel) return displayWidth(pctLabel) <= cols ? pctLabel : "";
+    if (displayWidth(modeSeg) <= cols) return modeSeg;
+    const truncated = truncatePlain(cycleMode, cols);
+    return truncated ? `${modeColor}${truncated}${RESET}` : "";
+  }
 
   const buildLeft = (includeQuota) => {
     const segs = [modeSeg];
@@ -371,13 +432,11 @@ function inspectTranscript(transcriptPath, prevMeta) {
       lastPlanner = null;
       lastCheckpoint = null;
       trailingChars = 0;
-      let parsed = 0;
       for (let i = lines.length - 1; i >= 0; i--) {
         const raw = lines[i].trim();
         if (!raw) continue;
         let obj;
         try { obj = JSON.parse(raw); } catch { continue; }
-        parsed++;
         const type = obj?.type;
         const status = obj?.status;
         const stepIndex = typeof obj?.step_index === "number" ? obj.step_index : -1;
@@ -399,7 +458,7 @@ function inspectTranscript(transcriptPath, prevMeta) {
           trailingChars += obj.content.length;
         }
       }
-      if (parsed > 0 || tailBytes >= stat.size || tailBytes >= TRANSCRIPT_TAIL_MAX_BYTES) break;
+      if (lastPlanner || lastCheckpoint || tailBytes >= stat.size || tailBytes >= TRANSCRIPT_TAIL_MAX_BYTES) break;
       tailBytes = Math.min(stat.size, TRANSCRIPT_TAIL_MAX_BYTES);
     }
 
@@ -548,8 +607,17 @@ function sharedQuotaPathFor(input) {
 }
 
 function isNewerBucket(candidate, baseline, now, {authoritative = false, nativeIncreased = false} = {}) {
-  if (!candidate || !Number.isFinite(candidate.remaining_fraction)) return false;
-  if (!baseline || !Number.isFinite(baseline.remaining_fraction)) return true;
+  if (!candidate || candidate.disabled || !Number.isFinite(candidate.remaining_fraction)) return false;
+  if (!baseline) return true;
+
+  const candObs = candidate.observedAt || 0;
+  const baseObs = baseline.observedAt || 0;
+  const obsNewer = authoritative ? candObs >= baseObs : candObs > baseObs;
+
+  if (baseline.disabled) {
+    return (authoritative || nativeIncreased || Boolean(candidate.fresh)) && obsNewer;
+  }
+  if (!Number.isFinite(baseline.remaining_fraction)) return true;
 
   const baseReset = baseline.reset || 0;
   const candReset = candidate.reset || 0;
@@ -559,24 +627,21 @@ function isNewerBucket(candidate, baseline, now, {authoritative = false, nativeI
   if (baseExpired && !candExpired) return true;
   if (!baseExpired && candExpired) return false;
 
-  if (baseReset > 0 && candReset > 0 && candReset !== baseReset) {
+  if (baseReset > 0 && candReset > 0 && Math.abs(candReset - baseReset) > 60) {
     return candReset > baseReset;
   }
-
-  const candObs = candidate.observedAt || 0;
-  const baseObs = baseline.observedAt || 0;
 
   if (baseReset === 0 && candReset > now) {
     if ((baseline.source === "usage" || baseline.fresh) && baseObs > candObs) return false;
     return true;
   }
   if (candReset === 0 && baseReset > now) {
-    return (authoritative || nativeIncreased) && candObs > baseObs;
+    return (authoritative || nativeIncreased) && obsNewer;
   }
 
   if (candidate.remaining_fraction < baseline.remaining_fraction - 1e-6) return true;
   if (candidate.remaining_fraction > baseline.remaining_fraction + 1e-6) {
-    return (authoritative || nativeIncreased) && candObs > baseObs;
+    return (authoritative || nativeIncreased) && obsNewer;
   }
   return false;
 }
@@ -601,6 +666,10 @@ function normalizeAllQuotas(quotaObj, now) {
   if (!quotaObj || typeof quotaObj !== "object") return out;
   for (const [id, raw] of Object.entries(quotaObj)) {
     if (!/-(5h|weekly)$/.test(id)) continue;
+    if (raw?.disabled) {
+      out[id] = {disabled: true};
+      continue;
+    }
     const b = normalizedBucket(raw, now);
     if (b) out[id] = b;
   }
@@ -644,8 +713,13 @@ function snapshot(input, now, transcriptInfo, session, sharedQuotaPath, transcri
   if (prefix) {
     for (const suffix of ["5h", "weekly"]) {
       const id = `${prefix}-${suffix}`;
-      const bucket = normalizedBucket(input.quota?.[id], now);
-      if (bucket) state.quota[id] = bucket;
+      const raw = input.quota?.[id];
+      if (raw?.disabled) {
+        state.quota[id] = {disabled: true};
+      } else {
+        const bucket = normalizedBucket(raw, now);
+        if (bucket) state.quota[id] = bucket;
+      }
     }
   }
   return state;
@@ -671,7 +745,7 @@ function presentation(state, store, now = Date.now() / 1000, transcriptInfo = nu
   if (prefix && state.has_quota) {
     for (const suffix of ["5h", "weekly"]) {
       const id = `${prefix}-${suffix}`;
-      if (!ids.has(id) && buckets[id] && (!buckets[id].reset || buckets[id].reset > now)) {
+      if (!ids.has(id) && buckets[id] && !buckets[id].disabled && (!buckets[id].reset || buckets[id].reset > now)) {
         ids.add(id);
       }
     }
@@ -679,12 +753,20 @@ function presentation(state, store, now = Date.now() / 1000, transcriptInfo = nu
 
   for (const id of ids) {
     const rawOriginal = state.quota?.[id] || null;
+    if (rawOriginal?.disabled) continue;
     const original = rawOriginal ? {...rawOriginal, observedAt: state.native_quota_at || 0} : null;
     const shared = buckets[id] || null;
+    if (shared?.disabled) {
+      if (!original) continue;
+      const sharedObs = shared.observedAt || 0;
+      const origObs = original.observedAt || 0;
+      const sharedNewer = shared.source === "usage" ? sharedObs >= origObs : sharedObs > origObs;
+      if (sharedNewer) continue;
+    }
     const bucket = original
       ? (isNewerBucket(shared, original, now, {authoritative: shared?.source === "usage"}) ? shared : original)
       : shared;
-    if (!bucket) continue;
+    if (!bucket || bucket.disabled) continue;
     const expired = bucket.reset > 0 && bucket.reset <= now;
     quota[id] = expired ? {pending: true} : bucket;
     if (expired) hasExpired = true;
@@ -694,19 +776,21 @@ function presentation(state, store, now = Date.now() / 1000, transcriptInfo = nu
   const history = recentFetchHistory(store || emptyQuotaStore(), now);
   const hourCappedUntil = history.length >= MAX_FETCHES_PER_HOUR ? Math.ceil(history[0] + 3600) : 0;
   if (hasExpired) {
-    expiryDue = Math.max(
+    expiryDue = Math.ceil(Math.max(
       expiryDue,
       store?.nextAllowedFetchAt || 0,
       store?.lastFetchAt ? store.lastFetchAt + GLOBAL_MIN_INTERVAL_S : 0,
       hourCappedUntil,
-    );
+    ));
+  } else if (expiryDue > 0) {
+    expiryDue = Math.ceil(expiryDue);
   }
 
   let postDue = 0;
   if (
     !hasExpired &&
     state.post_turn_at > 0 &&
-    ids.size > 0 &&
+    Object.keys(quota).length > 0 &&
     (store?.lastNativeChangeAt || 0) < (state.turn_work_at || 0) &&
     (store?.lastFetchAt || 0) < (state.turn_work_at || 0) &&
     history.length < MAX_FETCHES_PER_HOUR
@@ -727,8 +811,7 @@ function presentation(state, store, now = Date.now() / 1000, transcriptInfo = nu
   return {line, due, tmux: tmuxFormat(line)};
 }
 
-function updateSessionAndQuota(input, now, transcriptInfo, sharedQuotaPath, transcriptPath) {
-  const prev = readSessionState();
+function updateSessionAndQuota(input, now, transcriptInfo, sharedQuotaPath, transcriptPath, prev = readSessionState()) {
   const prevRawQuota = prev.rawQuota && typeof prev.rawQuota === "object" ? prev.rawQuota : {};
   const allNative = normalizeAllQuotas(input.quota, now);
 
@@ -738,8 +821,27 @@ function updateSessionAndQuota(input, now, transcriptInfo, sharedQuotaPath, tran
   let storeBucketUpdated = false;
   for (const [id, curr] of Object.entries(allNative)) {
     const old = prevRawQuota[id];
-    const changed = Boolean(old && (Math.abs(old.remaining_fraction - curr.remaining_fraction) > 1e-6 || old.reset !== curr.reset));
-    const increased = Boolean(old && curr.remaining_fraction > old.remaining_fraction + 1e-6 && curr.reset === old.reset);
+    if (curr.disabled) {
+      if (old && !old.disabled) anyNativeChanged = true;
+      if (!store.buckets[id]?.disabled) {
+        store.buckets[id] = {disabled: true, observedAt: now, source: "native"};
+        storeChanged = true;
+        storeBucketUpdated = true;
+      }
+      continue;
+    }
+    const changed = Boolean(
+      old &&
+        (old.disabled ||
+          Math.abs(old.remaining_fraction - curr.remaining_fraction) > 1e-6 ||
+          Math.abs((old.reset || 0) - (curr.reset || 0)) > 60),
+    );
+    const increased = Boolean(
+      old &&
+        !old.disabled &&
+        curr.remaining_fraction > old.remaining_fraction + 1e-6 &&
+        Math.abs((curr.reset || 0) - (old.reset || 0)) <= 60,
+    );
     if (changed) anyNativeChanged = true;
     const candidate = {...curr, observedAt: now, source: "native", fresh: changed};
     if (isNewerBucket(candidate, store.buckets[id], now, {nativeIncreased: increased})) {
@@ -774,13 +876,25 @@ function updateSessionAndQuota(input, now, transcriptInfo, sharedQuotaPath, tran
     currPlannerStep >= 0 &&
     rawUsedPct !== null
   ) {
-    if (
+    const hasActiveAnchor = Boolean(
       prev.rewindAnchor &&
       prev.rewindAnchor.transcriptPath === tPath &&
-      prev.rewindAnchor.rewoundStep === currPlannerStep &&
-      Math.abs(rawUsedPct - prev.rewindAnchor.rawUsedPct) < 0.5
-    ) {
+      Math.abs(rawUsedPct - prev.rewindAnchor.rawUsedPct) < 0.5,
+    );
+    if (hasActiveAnchor && prev.rewindAnchor.rewoundStep === currPlannerStep) {
       rewindAnchor = prev.rewindAnchor;
+    } else if (
+      hasActiveAnchor &&
+      currPlannerStep < prev.rewindAnchor.rewoundStep &&
+      currPlannerTokens > 0 &&
+      currPlannerTokens < prev.rewindAnchor.preTokens * 0.85
+    ) {
+      rewindAnchor = {
+        transcriptPath: tPath,
+        rewoundStep: currPlannerStep,
+        preTokens: prev.rewindAnchor.preTokens,
+        rawUsedPct: prev.rewindAnchor.rawUsedPct,
+      };
     } else if (
       Number.isFinite(prev.lastPlannerStep) &&
       prev.lastPlannerStep > currPlannerStep &&
@@ -852,12 +966,12 @@ function updateSessionAndQuota(input, now, transcriptInfo, sharedQuotaPath, tran
 // presentation keyed to that exact native record, even if a resize or turn
 // completes while the service request is in flight.
 function terminalFooter(input) {
-  const now = Math.floor(Date.now() / 1000);
+  const now = Date.now() / 1000;
   const prevSession = readSessionState();
   const transcriptPath = resolveTranscriptPath(input);
   const transcriptInfo = inspectTranscript(transcriptPath, prevSession.transcript);
   const sharedQuotaPath = sharedQuotaPathFor(input);
-  const {store, session} = updateSessionAndQuota(input, now, transcriptInfo, sharedQuotaPath, transcriptPath);
+  const {store, session} = updateSessionAndQuota(input, now, transcriptInfo, sharedQuotaPath, transcriptPath, prevSession);
   const state = snapshot(input, now, transcriptInfo, session, sharedQuotaPath, transcriptPath);
   const view = presentation(state, store, now, transcriptInfo, session);
   if (!wrapped && !compact) return view.line;
@@ -875,8 +989,9 @@ function terminalFooter(input) {
       state.shared_quota_path,
     ].join("\n");
     const changed = writeChanged(cache, record);
-    if (scheduled || !changed) return view.line + "⠀";
+    if (scheduled || !changed || !socket) return view.line + "⠀";
   }
+  if (!socket) return view.line;
   const args = ["-S", socket, "set-option", "-g", "status-format[0]", view.tmux];
   if (!compact) args.push(";", "set-option", "-g", "status", "on");
   const result = spawnSync(process.env.AGY_STATUS_BAR_TMUX || "tmux", args, {stdio: "ignore", timeout: 1000});
@@ -886,23 +1001,55 @@ function terminalFooter(input) {
 function acquireLock(lockPath) {
   if (!lockPath) return () => {};
   fs.mkdirSync(path.dirname(lockPath), {recursive: true});
+  const token = `${process.pid}-${process.hrtime.bigint()}-${Math.random().toString(36).slice(2, 10)}`;
+  const reclaimPath = lockPath + ".reclaim";
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const fd = fs.openSync(lockPath, "wx", 0o600);
-      try { fs.writeFileSync(fd, `${process.pid}\n${Date.now()}\n`); } finally { fs.closeSync(fd); }
-      return () => { try { fs.rmSync(lockPath, {force: true}); } catch {} };
+      try { fs.writeFileSync(fd, `${token}\n${Date.now()}\n`); } finally { fs.closeSync(fd); }
+      return () => {
+        try {
+          if (read(lockPath).split("\n")[0] === token) fs.rmSync(lockPath, {force: true});
+        } catch {}
+      };
     } catch (err) {
       if (err?.code !== "EEXIST") return null;
+      let stale = false;
       try {
         const stat = fs.statSync(lockPath);
-        if (Date.now() - stat.mtimeMs > LOCK_STALE_S * 1000) {
-          fs.rmSync(lockPath, {force: true});
-          continue;
-        }
+        stale = Date.now() - stat.mtimeMs > LOCK_STALE_S * 1000;
       } catch {
         continue;
       }
-      return null;
+      if (!stale) return null;
+      let reclaimFd = null;
+      try {
+        reclaimFd = fs.openSync(reclaimPath, "wx", 0o600);
+      } catch (rErr) {
+        if (rErr?.code === "EEXIST") {
+          try {
+            if (Date.now() - fs.statSync(reclaimPath).mtimeMs > LOCK_STALE_S * 1000) {
+              fs.rmSync(reclaimPath, {force: true});
+            }
+          } catch {}
+        }
+        return null;
+      }
+      try {
+        try { fs.writeFileSync(reclaimFd, `${token}\n${Date.now()}\n`); } finally { fs.closeSync(reclaimFd); }
+        const stat2 = fs.statSync(lockPath);
+        if (Date.now() - stat2.mtimeMs > LOCK_STALE_S * 1000) {
+          fs.rmSync(lockPath, {force: true});
+        } else {
+          return null;
+        }
+      } catch {
+        // Lock disappeared while reclaiming; retry acquire.
+      } finally {
+        try {
+          if (read(reclaimPath).split("\n")[0] === token) fs.rmSync(reclaimPath, {force: true});
+        } catch {}
+      }
     }
   }
   return null;
@@ -914,7 +1061,7 @@ function readNativeRecord() {
   return {key: parts[2], state: JSON.parse(parts[5])};
 }
 
-function writeRenewedFromLocal(now = Math.floor(Date.now() / 1000)) {
+function writeRenewedFromLocal(now = Date.now() / 1000) {
   const rec = readNativeRecord();
   if (!rec) return;
   const session = readSessionState();
@@ -923,23 +1070,41 @@ function writeRenewedFromLocal(now = Math.floor(Date.now() / 1000)) {
     const currStep = transcriptInfo.lastPlanner?.stepIndex ?? -1;
     const currTokens = transcriptInfo.lastPlanner?.tokens ?? 0;
     const rawPct = rec.state.raw_context_window?.used_percentage;
-    if (
-      !transcriptInfo.lastCheckpoint &&
-      currStep >= 0 &&
-      Number.isFinite(session.lastPlannerStep) &&
-      session.lastPlannerStep > currStep &&
-      Number.isFinite(session.lastPlannerTokens) &&
-      session.lastPlannerTokens > 0 &&
-      currTokens > 0 &&
-      currTokens < session.lastPlannerTokens * 0.85 &&
-      Number.isFinite(rawPct)
-    ) {
-      session.rewindAnchor = {
-        transcriptPath: transcriptInfo.path,
-        rewoundStep: currStep,
-        preTokens: session.lastPlannerTokens,
-        rawUsedPct: rawPct,
-      };
+    if (!transcriptInfo.lastCheckpoint && currStep >= 0 && Number.isFinite(rawPct)) {
+      const prevAnchor =
+        session.rewindAnchor &&
+        session.rewindAnchor.transcriptPath === transcriptInfo.path &&
+        Math.abs(rawPct - session.rewindAnchor.rawUsedPct) < 0.5
+          ? session.rewindAnchor
+          : null;
+      if (
+        prevAnchor &&
+        currStep < prevAnchor.rewoundStep &&
+        currTokens > 0 &&
+        currTokens < prevAnchor.preTokens * 0.85
+      ) {
+        session.rewindAnchor = {
+          transcriptPath: transcriptInfo.path,
+          rewoundStep: currStep,
+          preTokens: prevAnchor.preTokens,
+          rawUsedPct: prevAnchor.rawUsedPct,
+        };
+      } else if (
+        !prevAnchor &&
+        Number.isFinite(session.lastPlannerStep) &&
+        session.lastPlannerStep > currStep &&
+        Number.isFinite(session.lastPlannerTokens) &&
+        session.lastPlannerTokens > 0 &&
+        currTokens > 0 &&
+        currTokens < session.lastPlannerTokens * 0.85
+      ) {
+        session.rewindAnchor = {
+          transcriptPath: transcriptInfo.path,
+          rewoundStep: currStep,
+          preTokens: session.lastPlannerTokens,
+          rawUsedPct: rawPct,
+        };
+      }
     }
     session.transcript = transcriptInfo;
     writeSessionState(session);
@@ -950,12 +1115,21 @@ function writeRenewedFromLocal(now = Math.floor(Date.now() / 1000)) {
 }
 
 function shouldFetchQuota(state, store, now) {
-  const expired = Object.entries(state.quota || {}).filter(([id, bucket]) => {
+  let activeCount = 0;
+  const expired = Object.entries(state.quota || {}).filter(([id, rawBucket]) => {
+    if (!rawBucket || rawBucket.disabled) return false;
+    const bucket = {...rawBucket, observedAt: state.native_quota_at || 0};
     const shared = store.buckets[id];
+    if (shared?.disabled) {
+      const sharedObs = shared.observedAt || 0;
+      const origObs = bucket.observedAt || 0;
+      if (shared.source === "usage" ? sharedObs >= origObs : sharedObs > origObs) return false;
+    }
+    activeCount++;
     const effective = isNewerBucket(shared, bucket, now, {authoritative: shared?.source === "usage"})
       ? shared
       : bucket;
-    return effective.reset > 0 && effective.reset <= now;
+    return effective && !effective.disabled && effective.reset > 0 && effective.reset <= now;
   });
   const history = recentFetchHistory(store, now);
   if (history.length >= MAX_FETCHES_PER_HOUR) return {need: false, expired};
@@ -965,7 +1139,7 @@ function shouldFetchQuota(state, store, now) {
 
   const needsPostTurn =
     state.post_turn_at > 0 &&
-    Object.keys(state.quota || {}).length > 0 &&
+    activeCount > 0 &&
     now >= state.post_turn_at &&
     (store.lastNativeChangeAt || 0) < (state.turn_work_at || 0) &&
     (store.lastFetchAt || 0) < (state.turn_work_at || 0) &&
@@ -979,7 +1153,7 @@ function renew(command, flags) {
   const first = readNativeRecord();
   if (!first) return;
   const quotaFile = first.state.shared_quota_path || (cache + ".quota");
-  const now = Math.floor(Date.now() / 1000);
+  const now = Date.now() / 1000;
   const initialStore = readQuotaStore(quotaFile);
   const initialCheck = shouldFetchQuota(first.state, initialStore, now);
 
@@ -989,11 +1163,13 @@ function renew(command, flags) {
       try {
         // Double-check after acquiring the cross-process lock.
         const store = readQuotaStore(quotaFile);
-        const checkNow = Math.floor(Date.now() / 1000);
+        const checkNow = Date.now() / 1000;
         const check = shouldFetchQuota(first.state, store, checkNow);
         if (check.need) {
           store.lastFetchAt = checkNow;
           store.fetchHistory = [...recentFetchHistory(store, checkNow), checkNow];
+          // Persist fetch reservation before the blocking network call.
+          writeQuotaStore(quotaFile, store);
 
           // The official CLI gets all groups in one metadata request. Keep it off
           // the UI thread; global lock, cooldown, backoff and hourly cap prevent abuse.
@@ -1005,56 +1181,79 @@ function renew(command, flags) {
           if (reply.status === 0) {
             try { groups = JSON.parse((reply.stdout || "").replace(/^\uFEFF/, ""))?.command?.data?.groups; } catch {}
           }
-          const doneNow = Math.floor(Date.now() / 1000);
+          const doneNow = Date.now() / 1000;
+          // Re-read store so concurrent native callbacks during the network call are preserved.
+          const latest = readQuotaStore(quotaFile);
+          latest.lastFetchAt = Math.max(latest.lastFetchAt || 0, checkNow);
+          const mergedHistory = recentFetchHistory(latest, doneNow);
+          if (!mergedHistory.includes(checkNow)) mergedHistory.push(checkNow);
+          mergedHistory.sort((a, b) => a - b);
+          latest.fetchHistory = mergedHistory;
+
           let resolvedAllExpired = true;
           if (Array.isArray(groups)) {
             const buckets = new Map(
               groups.flatMap((g) => (Array.isArray(g.buckets) ? g.buckets.map((b) => [b.id, b]) : [])),
             );
             for (const [id, rawBucket] of buckets.entries()) {
+              if (rawBucket?.disabled) {
+                const existing = latest.buckets[id];
+                if (!existing || (existing.observedAt || 0) <= checkNow) {
+                  latest.buckets[id] = {disabled: true, observedAt: checkNow, source: "usage"};
+                }
+                continue;
+              }
               const bucket = normalizedBucket(rawBucket, doneNow);
               if (bucket && (!bucket.reset || bucket.reset > doneNow)) {
-                store.buckets[id] = {
+                const cand = {
                   remaining_fraction: bucket.remaining_fraction,
                   reset: bucket.reset,
-                  observedAt: doneNow,
+                  observedAt: checkNow,
                   source: "usage",
                 };
+                const existing = latest.buckets[id];
+                if (
+                  !existing ||
+                  isNewerBucket(cand, existing, doneNow, {authoritative: true}) ||
+                  (!existing.disabled && existing.source !== "usage" && (existing.observedAt || 0) <= checkNow)
+                ) {
+                  latest.buckets[id] = cand;
+                }
               }
             }
             for (const [id] of check.expired) {
-              const updated = store.buckets[id];
-              if (!updated || (updated.reset > 0 && updated.reset <= doneNow)) {
+              const updated = latest.buckets[id];
+              if (!updated || (!updated.disabled && updated.reset > 0 && updated.reset <= doneNow)) {
                 resolvedAllExpired = false;
               }
             }
             if (check.kind === "post-turn" || resolvedAllExpired) {
-              store.consecutiveFailures = 0;
-              store.nextAllowedFetchAt = doneNow + GLOBAL_MIN_INTERVAL_S;
+              latest.consecutiveFailures = 0;
+              latest.nextAllowedFetchAt = doneNow + GLOBAL_MIN_INTERVAL_S;
             } else {
-              store.consecutiveFailures = (store.consecutiveFailures || 0) + 1;
+              latest.consecutiveFailures = (latest.consecutiveFailures || 0) + 1;
               const delay = Math.min(
                 EXPIRED_RETRY_MAX_S,
-                EXPIRED_RETRY_BASE_S * Math.pow(2, store.consecutiveFailures - 1),
+                EXPIRED_RETRY_BASE_S * Math.pow(2, latest.consecutiveFailures - 1),
               );
-              store.nextAllowedFetchAt = doneNow + delay;
+              latest.nextAllowedFetchAt = doneNow + delay;
             }
           } else {
-            store.consecutiveFailures = (store.consecutiveFailures || 0) + 1;
+            latest.consecutiveFailures = (latest.consecutiveFailures || 0) + 1;
             const delay = Math.min(
               EXPIRED_RETRY_MAX_S,
-              EXPIRED_RETRY_BASE_S * Math.pow(2, store.consecutiveFailures - 1),
+              EXPIRED_RETRY_BASE_S * Math.pow(2, latest.consecutiveFailures - 1),
             );
-            store.nextAllowedFetchAt = doneNow + delay;
+            latest.nextAllowedFetchAt = doneNow + delay;
           }
-          writeQuotaStore(quotaFile, store);
+          writeQuotaStore(quotaFile, latest);
         }
       } finally {
         release();
       }
     }
   }
-  writeRenewedFromLocal(Math.floor(Date.now() / 1000));
+  writeRenewedFromLocal(Date.now() / 1000);
 }
 
 export function runStatusBar() {
@@ -1074,9 +1273,30 @@ export function runStatusBar() {
   }
 }
 
-if (
-  import.meta.main ||
-  (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
-) {
+export {
+  displayWidth,
+  formatStatus,
+  quotaPrefix,
+  inspectTranscript,
+  isNewerBucket,
+  presentation,
+  resolveContextPercent,
+  acquireLock,
+};
+
+function isMainModule() {
+  if (import.meta.main) return true;
+  if (!process.argv[1]) return false;
+  const self = fileURLToPath(import.meta.url);
+  const entry = path.resolve(process.argv[1]);
+  if (entry === self) return true;
+  try {
+    return fs.realpathSync(entry) === fs.realpathSync(self);
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   runStatusBar();
 }

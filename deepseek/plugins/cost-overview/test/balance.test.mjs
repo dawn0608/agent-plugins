@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizeBase, numeric, walletsOf } from '../src/balance.js';
+import { isHttpUrl, normalizeBase, numeric, walletsOf } from '../src/balance.js';
 
 const fallback = 'https://api.deepseek.com';
 
@@ -12,7 +12,19 @@ test('normalizes every protocol suffix combination', () => {
   assert.equal(normalizeBase('https://api.deepseek.com/anthropic/v1', fallback), fallback);
   assert.equal(normalizeBase('https://api.deepseek.com/v1/anthropic', fallback), fallback);
   assert.equal(normalizeBase('https://api.deepseek.com/v1/', fallback), fallback);
+  assert.equal(normalizeBase('https://api.deepseek.com//anthropic///v1//', fallback), fallback);
+  assert.equal(normalizeBase('https://api.deepseek.com/v1//anthropic/', fallback), fallback);
   assert.equal(normalizeBase('https://gateway.example.com/deepseek/v1', fallback), 'https://gateway.example.com/deepseek');
+});
+
+test('isHttpUrl accepts only http and https URLs', () => {
+  assert.equal(isHttpUrl('https://api.deepseek.com'), true);
+  assert.equal(isHttpUrl('http://127.0.0.1:8080/proxy'), true);
+  assert.equal(isHttpUrl('file:///etc/passwd'), false);
+  assert.equal(isHttpUrl('ftp://api.deepseek.com'), false);
+  assert.equal(isHttpUrl('javascript:alert(1)'), false);
+  assert.equal(isHttpUrl('not a url'), false);
+  assert.equal(isHttpUrl(''), false);
 });
 
 test('normalizes the balance wallets', () => {

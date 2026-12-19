@@ -47,6 +47,9 @@ function fakeRequire() {
 
 function makeContext({ entries = [], language = 'en' } = {}) {
   const registrations = [];
+  const localeListeners = new Set();
+  let active = language;
+  let revision = 1;
   const ctx = {
     effect(callback) {
       const dispose = callback();
@@ -57,8 +60,17 @@ function makeContext({ entries = [], language = 'en' } = {}) {
       bind() {
         return key => key;
       },
+      subscribe(listener) {
+        localeListeners.add(listener);
+        return () => localeListeners.delete(listener);
+      },
       getSnapshot() {
-        return { active: language };
+        return { active, revision };
+      },
+      setLanguage(next) {
+        active = next;
+        revision += 1;
+        for (const listener of localeListeners) listener();
       },
     },
     slots: {
@@ -195,6 +207,14 @@ function mountEntry(fetch, { language = 'en', tokens = 1 } = {}) {
     },
     useEffect: schedule,
     useLayoutEffect: schedule,
+    useSyncExternalStore(subscribe, getSnapshot) {
+      const index = cursor++;
+      if (!hooks[index]) {
+        const unsubscribe = subscribe(() => {});
+        hooks[index] = { cleanup: unsubscribe };
+      }
+      return getSnapshot();
+    },
   };
   const client = loadClient({
     document,
@@ -207,11 +227,12 @@ function mountEntry(fetch, { language = 'en', tokens = 1 } = {}) {
   client.factory(id => id === 'react-dom' ? { createPortal: value => value } : react).apply(ctx);
   const Entry = registrations[0].component;
   return {
+    ctx,
     panelStyle,
-    render(sessionId = 'A') {
+    render(sessionId = 'A', currentTokens = tokens) {
       cursor = 0;
       effects = [];
-      const tree = Entry({ sessionId, useProjection: () => ({ outputTokens: tokens }) });
+      const tree = Entry({ sessionId, useProjection: () => ({ outputTokens: currentTokens }) });
       const panelComponent = tree?.children[1];
       if (panelComponent) tree.children[1] = panelComponent.type(panelComponent.props);
       effects.forEach(run => run());
@@ -279,4 +300,53 @@ test('the measured dialog clamps both axes and caps its height in a short viewpo
   assert.equal(dialog.props.style.left, 188);
   assert.equal(dialog.props.style.top, 12);
   assert.equal(mounted.panelStyle.get('--dsh-anchored-max-height'), '176px');
+});
+
+test('defers idle polling at zero tokens, closes popover on session change, reacts to locale switch, and renders multi-currency wallets', async t => {
+  let fetches = 0;
+  const mounted = mountEntry(async () => {
+    fetches += 1;
+    return Response.json({
+      cost: { ok: true, total: 1.25, knownSubtotal: 1.25, pricingStatus: 'complete', calls: 1, toolRequests: 0, models: [], unknownModels: [] },
+      balance: {
+        ok: true,
+        wallets: [
+          { currency: 'USD', total: 5, granted: 1 },
+          { currency: 'CNY', total: -2.5, granted: 0 },
+        ],
+      },
+    });
+  }, { tokens: 0 });
+  t.after(() => mounted.unmount());
+
+  // At 0 tokens, no HTTP fetch is issued.
+  assert.equal(mounted.render('A', 0), null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fetches, 0);
+
+  // Once tokens arrive, fetch triggers and dock pill picks CNY (-¥2.50) while popover lists all wallets.
+  mounted.render('A', 10);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fetches, 1);
+  let tree = mounted.render('A', 10);
+  assert.match(textOf(tree.children[0]), /Balance -¥2\.50/);
+
+  // Open panel and verify both USD and CNY wallets render.
+  tree.children[0].props.onClick();
+  tree = mounted.render('A', 10);
+  const panelText = textOf(tree.children[1]);
+  assert.match(panelText, /USD \$5\.00/);
+  assert.match(panelText, /CNY -¥2\.50/);
+  assert.match(panelText, /USD \$1\.00/);
+
+  // Switching UI locale updates rendered copy immediately.
+  mounted.ctx.locale.setLanguage('zh');
+  tree = mounted.render('A', 10);
+  assert.match(textOf(tree.children[0]), /余额 -¥2\.50/);
+
+  // Switching sessionId closes the open popover.
+  mounted.render('B', 10);
+  await new Promise(resolve => setImmediate(resolve));
+  const switched = mounted.render('B', 10);
+  assert.equal(switched.children[1], null);
 });

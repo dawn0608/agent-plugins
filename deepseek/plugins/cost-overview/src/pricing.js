@@ -101,38 +101,52 @@ export function parsePricing(html) {
       else if (/输出/.test(text)) metric = 'output';
     }
     if (metric === undefined) continue;
-    const window = /空闲/.test(text) ? 0 : /高峰/.test(text) ? 1 : undefined;
-    if (window === undefined) continue;
-    const numbers = cells.filter(cell => /^\d+(?:\.\d+)?\s*元?$/.test(cell)).map(cell => Number.parseFloat(cell));
-    if (numbers.length !== modelColumns.length) continue;
+    const windowCellIndex = cells.findIndex(cell => /空闲|高峰/.test(cell));
+    if (windowCellIndex === -1) continue;
+    const window = /空闲/.test(cells[windowCellIndex]) ? 0 : 1;
+    const valueCells = cells.slice(windowCellIndex + 1);
+    if (valueCells.length !== modelColumns.length) continue;
+
+    // Validate only tracked model columns so an added free/flat-rate column never breaks Flash/Pro.
+    const rowValues = {};
+    let valid = true;
+    for (const id of MODEL_IDS) {
+      const cell = valueCells[columnOf.get(id)];
+      if (typeof cell !== 'string' || !/^\d+(?:\.\d+)?\s*元?$/.test(cell)) {
+        valid = false;
+        break;
+      }
+      const parsed = Number.parseFloat(cell);
+      if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 10000) {
+        valid = false;
+        break;
+      }
+      rowValues[id] = parsed;
+    }
+    if (!valid) continue;
+
     const slots = found[metric] || (found[metric] = []);
-    slots[window] = numbers;
+    slots[window] = rowValues;
   }
 
   for (const metricName of METRICS) {
     const pairs = found[metricName];
     if (!Array.isArray(pairs) || pairs[0] === undefined || pairs[1] === undefined) return undefined;
-    for (const numbers of pairs) {
-      if (numbers.length !== modelColumns.length) return undefined;
-      if (numbers.some(value => !Number.isFinite(value) || value <= 0 || value > 10000)) return undefined;
-    }
-  }
-  for (const metricName of METRICS) {
-    const offpeak = found[metricName][0];
-    const peak = found[metricName][1];
-    for (let index = 0; index < modelColumns.length; index += 1) {
-      if (Math.abs(peak[index] - offpeak[index] * 2) > Math.max(1e-9, offpeak[index] * 0.01)) return undefined;
+    for (const id of MODEL_IDS) {
+      const offpeak = pairs[0][id];
+      const peak = pairs[1][id];
+      if (!Number.isFinite(offpeak) || !Number.isFinite(peak)) return undefined;
+      if (Math.abs(peak - offpeak * 2) > Math.max(1e-9, offpeak * 0.01)) return undefined;
     }
   }
 
   const table = {};
   for (const id of MODEL_IDS) {
-    const column = columnOf.get(id);
     table[id] = {
       label: MODEL_LABELS[id],
-      hit: [found.hit[0][column], found.hit[1][column]],
-      miss: [found.miss[0][column], found.miss[1][column]],
-      output: [found.output[0][column], found.output[1][column]],
+      hit: [found.hit[0][id], found.hit[1][id]],
+      miss: [found.miss[0][id], found.miss[1][id]],
+      output: [found.output[0][id], found.output[1][id]],
     };
   }
 
@@ -158,10 +172,12 @@ function parseToolPrices(rows) {
     const yuan = numbers[numbers.length - 1];
     if (!Number.isFinite(yuan) || yuan <= 0 || yuan >= 1000) continue;
     const value = yuan / 1000;
-    if (/search/i.test(text)) found.search = value;
-    else if (/fetch/i.test(text)) found.fetch = value;
-    else if (found.search === undefined && found.fetch === undefined) {
-      // A combined "Search and Fetch" row states one shared price.
+    const hasSearch = /search/i.test(text);
+    const hasFetch = /fetch/i.test(text);
+    if (hasSearch) found.search = value;
+    if (hasFetch) found.fetch = value;
+    if (!hasSearch && !hasFetch && found.search === undefined && found.fetch === undefined) {
+      // A combined row without English keywords states one shared price.
       found.search = value;
       found.fetch = value;
     }
@@ -179,13 +195,19 @@ function cellsOf(rowHtml) {
     .map(match => decodeEntities(match[1].replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim());
 }
 
+function safeCodePoint(codePoint, fallback) {
+  return Number.isInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10FFFF
+    ? String.fromCodePoint(codePoint)
+    : fallback;
+}
+
 function decodeEntities(text) {
   return text
     .replace(/&nbsp;/g, ' ')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&#x([0-9a-f]+);/gi, (_match, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_match, decimal) => String.fromCodePoint(Number(decimal)))
+    .replace(/&#x([0-9a-f]+);/gi, (match, hex) => safeCodePoint(Number.parseInt(hex, 16), match))
+    .replace(/&#(\d+);/g, (match, decimal) => safeCodePoint(Number.parseInt(decimal, 10), match))
     .replace(/&amp;/g, '&');
 }

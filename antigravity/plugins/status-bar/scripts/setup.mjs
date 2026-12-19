@@ -15,12 +15,15 @@ const settingsFile = path.join(base, "settings.json");
 
 const shellQuote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
 const winSafePath = /^[A-Za-z0-9._:\\/-]+$/;
+const winDirectPath = /^[^&|<>^()@"%!;,=\t\r\n]+$/;
 const winEscapeDir = (s) => s.replace(/([&|<>^()])/g, "^$1");
 
 // Windows 下避免双引号：agy 使用 Go exec.Command("cmd", "/c", command) 会把 `"` 转义为 `\"`。
+// 当路径不含 cmd 元字符且无附加参数时，直接传递可执行路径即可由 Go 外层引号触发 cmd /c 直接执行，不改变 CWD。
 function winCommand(exe, args = "") {
   const suffix = args ? " " + args : "";
   if (winSafePath.test(exe)) return exe + suffix;
+  if (!args && winDirectPath.test(exe)) return exe;
   return `cd /d ${winEscapeDir(path.dirname(exe))} && ${path.basename(exe)}${suffix}`;
 }
 
@@ -49,6 +52,12 @@ function replaceFile(file, original, content, mode) {
   } finally {
     fs.rmSync(tmp, { force: true });
   }
+}
+
+function installTextFile(src, dest, mode = 0o644) {
+  const content = fs.readFileSync(src, "utf8");
+  replaceFile(dest, readText(dest), content, mode);
+  if (!win && mode !== undefined) fs.chmodSync(dest, mode);
 }
 
 function shellTargets() {
@@ -163,7 +172,9 @@ function doUninstall() {
     const settings = JSON.parse(original.replace(/^\uFEFF/, ""));
     const cmd = settings?.statusLine?.command;
     if (typeof cmd === "string") {
-      const norm = win ? cmd.replaceAll("\\", "/").toLowerCase() : cmd;
+      const norm = win
+        ? cmd.replace(/\^([&|<>^()])/g, "$1").replaceAll("\\", "/").toLowerCase()
+        : cmd;
       const own = win ? root.replaceAll("\\", "/").toLowerCase() : root;
       const legacy = win
         ? path.join(base, "footer-status").replaceAll("\\", "/").toLowerCase()
@@ -199,11 +210,16 @@ function doInstall() {
   }
 
   fs.mkdirSync(root, { recursive: true });
-  fs.copyFileSync(
+  installTextFile(
     path.join(pluginRoot, "src", "statusline.mjs"),
     path.join(root, "statusline.mjs"),
+    0o644,
   );
-  fs.copyFileSync(path.join(pluginRoot, "LICENSE"), path.join(root, "LICENSE"));
+  installTextFile(
+    path.join(pluginRoot, "LICENSE"),
+    path.join(root, "LICENSE"),
+    0o644,
+  );
 
   let command;
   if (win) {
@@ -270,24 +286,27 @@ function doInstall() {
       fs.rmSync(stagedCopyNotice, { force: true });
     }
     const launcher = path.join(root, "agy-terminal");
-    fs.copyFileSync(path.join(pluginRoot, "macos", "agy-terminal"), launcher);
-    fs.chmodSync(launcher, 0o755);
-    fs.copyFileSync(
+    installTextFile(path.join(pluginRoot, "macos", "agy-terminal"), launcher, 0o755);
+    installTextFile(
       path.join(pluginRoot, "macos", "tmux.conf"),
       path.join(root, "tmux.conf"),
+      0o644,
     );
-    fs.copyFileSync(
+    installTextFile(
       path.join(pluginRoot, "licenses", "libvterm.txt"),
       path.join(root, "THIRD-PARTY.txt"),
+      0o644,
     );
 
     const renderShim = path.join(root, "render");
+    const statuslineTarget = path.join(root, "statusline.mjs");
     const renderBody =
-      "#!/bin/sh\nexec " +
-      shellQuote(process.execPath) +
-      " " +
-      shellQuote(path.join(root, "statusline.mjs")) +
-      ' "$@"\n';
+      "#!/bin/sh\n" +
+      "if [ -x " + shellQuote(process.execPath) + " ]; then\n" +
+      "  exec " + shellQuote(process.execPath) + " " + shellQuote(statuslineTarget) + ' "$@"\n' +
+      "else\n" +
+      "  exec node " + shellQuote(statuslineTarget) + ' "$@"\n' +
+      "fi\n";
     replaceFile(renderShim, readText(renderShim), renderBody, 0o755);
     fs.chmodSync(renderShim, 0o755);
 

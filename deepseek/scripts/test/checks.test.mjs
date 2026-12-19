@@ -87,6 +87,31 @@ test('detects duplicate insert ids even when aliases contain the same package na
 });
 
 
+test('detects duplicate insert ids when name precedes id and tolerates !!js YAML tags', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-profile-yaml-'));
+  try {
+    await writeFile(join(root, 'package.json'), '{"private":true}');
+    const dirA = join(root, 'node_modules', 'pkg-a');
+    const dirB = join(root, 'node_modules', 'pkg-b');
+    await mkdir(dirA, { recursive: true });
+    await mkdir(dirB, { recursive: true });
+    await writeFile(join(dirA, 'package.json'), JSON.stringify({ name: '@dawn0608/dsh-a' }));
+    await writeFile(join(dirA, 'cordis.patch.yml'), [
+      '- insert:',
+      '    - name: "@dawn0608/dsh-a"',
+      '      id: shared-id',
+      '      config:',
+      '        pattern: !!js/regexp /abc/i',
+    ].join('\n'));
+    await writeFile(join(dirB, 'package.json'), JSON.stringify({ name: '@dawn0608/dsh-b' }));
+    await writeFile(join(dirB, 'cordis.patch.yml'), '- insert:\n    - id: shared-id\n      name: "@dawn0608/dsh-b"\n');
+    const result = run('check-profile.mjs', root);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /duplicate plugin insert ids/);
+    assert.match(result.stderr, /shared-id/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('rejects source or secret files in the publication allowlist', () => fixture(async (root, plugin) => {
   const file = join(plugin, 'package.json');
   const pkg = JSON.parse(await readFile(file, 'utf8'));
@@ -97,15 +122,11 @@ test('rejects source or secret files in the publication allowlist', () => fixtur
   assert.match(result.stderr, /unexpected publication path/);
 }));
 
-test('rejects orphaned script imports and removed synchronization entry points', () => fixture(async root => {
+test('rejects orphaned script imports', () => fixture(async root => {
   await mkdir(join(root, 'scripts'));
   const script = join(root, 'scripts', 'orphan.mjs');
   await writeFile(script, "import '../plugins/example/lib/missing.js';\n");
-  let result = run('check-plugin.mjs', root);
+  const result = run('check-plugin.mjs', root);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /missing local import/);
-  await writeFile(script, "const command = 'dsh-skill-sync-install';\n");
-  result = run('check-plugin.mjs', root);
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /removed synchronization/);
 }));

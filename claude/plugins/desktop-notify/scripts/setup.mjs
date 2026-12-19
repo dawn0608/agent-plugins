@@ -5,30 +5,71 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const argv = process.argv.slice(2);
-const uninstall = argv.includes("--uninstall");
-const defaultSound = argv.includes("--default-sound");
-const noRegister = argv.includes("--no-register");
-const option = (flag) => {
-  const idx = argv.indexOf(flag);
-  if (idx < 0) return "";
-  const val = argv[idx + 1];
-  if (!val || val.startsWith("--")) throw new Error("缺少参数：" + flag);
-  return val;
-};
+const APP_NAME = "Claude Code.app";
+const ICON_PNG = "Claude.png";
+const DEFAULT_LOCAL_SOUND = "/Applications/ChatGPT.app/Contents/Resources/codex-notification.wav";
+const SOUND_EXTS = new Set([".wav", ".caf", ".aiff"]);
+const LSREGISTER =
+  "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+const USAGE =
+  "用法：node scripts/setup.mjs [--data-dir <目录>] [--sound <音频路径>] [--default-sound] [--no-register] [--uninstall]";
 
+function parseArgs(argv) {
+  const opts = {
+    uninstall: false,
+    defaultSound: false,
+    noRegister: false,
+    dataDir: "",
+    sound: "",
+  };
+  const fail = (msg) => {
+    console.error(msg);
+    console.error(USAGE);
+    process.exit(2);
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--help" || arg === "-h") {
+      console.log(USAGE);
+      process.exit(0);
+    }
+    const eq = arg.indexOf("=");
+    const flag = eq >= 0 ? arg.slice(0, eq) : arg;
+    const inlineVal = eq >= 0 ? arg.slice(eq + 1) : null;
+    if (flag === "--uninstall" || flag === "--default-sound" || flag === "--no-register") {
+      if (inlineVal !== null) fail("参数不接受值：" + flag);
+      if (flag === "--uninstall") opts.uninstall = true;
+      else if (flag === "--default-sound") opts.defaultSound = true;
+      else opts.noRegister = true;
+    } else if (flag === "--data-dir" || flag === "--sound") {
+      let val;
+      if (inlineVal !== null) {
+        val = inlineVal;
+      } else {
+        val = argv[++i];
+        if (!val || val.startsWith("--")) fail("缺少参数：" + flag);
+      }
+      if (!val) fail("缺少参数：" + flag);
+      if (flag === "--data-dir") opts.dataDir = val;
+      else opts.sound = val;
+    } else {
+      fail("未知参数：" + arg);
+    }
+  }
+  return opts;
+}
+
+const opts = parseArgs(process.argv.slice(2));
 const claudeDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
 const dataDir = path.resolve(
-  option("--data-dir") ||
+  opts.dataDir ||
     process.env.CLAUDE_PLUGIN_DATA ||
     path.join(claudeDir, "plugins", "data", "desktop-notify-dawn-plugins"),
 );
-const DEFAULT_LOCAL_SOUND = "/Applications/ChatGPT.app/Contents/Resources/codex-notification.wav";
-const SOUND_EXTS = new Set([".wav", ".caf", ".aiff"]);
 
 function resolveSoundFile() {
-  if (defaultSound) return null;
-  const explicit = option("--sound") || process.env.DESKTOP_NOTIFY_SOUND || "";
+  if (opts.defaultSound) return null;
+  const explicit = opts.sound || process.env.DESKTOP_NOTIFY_SOUND || "";
   if (explicit) {
     const resolved = path.resolve(explicit);
     const ext = path.extname(resolved).toLowerCase();
@@ -65,10 +106,16 @@ const run = (bin, args, extraEnv) =>
     ...(extraEnv ? { env: extraEnv } : {}),
   });
 
-if (uninstall) {
-  fs.rmSync(path.join(dataDir, "Claude Code.app"), { recursive: true, force: true });
-  fs.rmSync(path.join(dataDir, "Claude.png"), { force: true });
-  if (process.platform === "win32" && !noRegister) {
+if (opts.uninstall) {
+  const targetApp = path.join(dataDir, APP_NAME);
+  if (process.platform === "darwin" && !opts.noRegister && fs.existsSync(targetApp)) {
+    try {
+      run(LSREGISTER, ["-u", targetApp]);
+    } catch {}
+  }
+  fs.rmSync(targetApp, { recursive: true, force: true });
+  fs.rmSync(path.join(dataDir, ICON_PNG), { force: true });
+  if (process.platform === "win32" && !opts.noRegister) {
     run(
       winPowerShell(),
       [
@@ -94,9 +141,9 @@ if (process.platform === "darwin") {
   const sound = resolveSoundFile();
   fs.mkdirSync(dataDir, { recursive: true });
   const stage = fs.mkdtempSync(path.join(dataDir, ".setup-"));
-  const stagedApp = path.join(stage, "Claude Code.app");
+  const stagedApp = path.join(stage, APP_NAME);
   const contents = path.join(stagedApp, "Contents");
-  const targetApp = path.join(dataDir, "Claude Code.app");
+  const targetApp = path.join(dataDir, APP_NAME);
   try {
     fs.mkdirSync(path.join(contents, "MacOS"), { recursive: true });
     fs.mkdirSync(path.join(contents, "Resources"), { recursive: true });
@@ -123,13 +170,24 @@ if (process.platform === "darwin") {
       path.join(contents, "MacOS", "Notify"),
     ]);
     run("codesign", ["--force", "--sign", "-", "--timestamp=none", stagedApp]);
-    fs.rmSync(targetApp, { recursive: true, force: true });
-    fs.renameSync(stagedApp, targetApp);
-    if (!noRegister) {
-      run(
-        "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
-        ["-f", targetApp],
-      );
+    const backupApp = path.join(stage, APP_NAME + ".bak");
+    let backedUp = false;
+    if (fs.existsSync(targetApp)) {
+      fs.renameSync(targetApp, backupApp);
+      backedUp = true;
+    }
+    try {
+      fs.renameSync(stagedApp, targetApp);
+    } catch (err) {
+      if (backedUp) {
+        try {
+          fs.renameSync(backupApp, targetApp);
+        } catch {}
+      }
+      throw err;
+    }
+    if (!opts.noRegister) {
+      run(LSREGISTER, ["-f", targetApp]);
     }
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });
@@ -140,10 +198,15 @@ if (process.platform === "darwin") {
       (sound ? "（提示音：" + sound.file + "）" : "（系统默认提示音）"),
   );
 } else if (process.platform === "win32") {
+  if (opts.sound || opts.defaultSound) {
+    console.warn(
+      "提示：Windows 原生 Toast 通知暂不支持自定义提示音，已忽略 --sound / --default-sound 参数。",
+    );
+  }
   fs.mkdirSync(dataDir, { recursive: true });
-  const icon = path.join(dataDir, "Claude.png");
-  fs.copyFileSync(path.join(pluginRoot, "assets", "Claude.png"), icon);
-  if (!noRegister) {
+  const icon = path.join(dataDir, ICON_PNG);
+  fs.copyFileSync(path.join(pluginRoot, "assets", ICON_PNG), icon);
+  if (!opts.noRegister) {
     run(
       winPowerShell(),
       [

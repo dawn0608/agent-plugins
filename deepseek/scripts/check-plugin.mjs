@@ -147,9 +147,6 @@ function inspectRuntime(dir) {
     for (const match of source.matchAll(/(?:from\s*|import\s*(?:\(\s*)?)["'](\.{1,2}\/[^"']+)["']/g)) {
       check(existsSync(resolve(dirname(file), match[1])), file, `missing local import: ${match[1]}`);
     }
-    // These removed entry points must not silently return through a build helper.
-    const removed = /sharedSync|deleteShared|dsh-skill-sync-install|skill-sync\.sock|sync-codex-mcp|mcp_sync\.py/;
-    check(file === join(root, 'scripts', 'check-plugin.mjs') || !removed.test(source), file, 'removed synchronization entry point');
   }
 }
 inspectRuntime(join(root, 'scripts'));

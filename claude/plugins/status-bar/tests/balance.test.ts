@@ -1,17 +1,19 @@
 import { expect, mock, test } from 'claude-code/testing'
 import {
   DEEPSEEK_BALANCE_URL,
+  balanceCacheKey,
   balanceColorFor,
   composeBalance,
   formatWallet,
   isDeepSeekBaseUrl,
   parseDeepSeekBalance,
   resolveDeepSeekConfig,
+  sha256Hex,
 } from '../hooks/balance.js'
 
 const SESSION_MODE = {
   plugin: 'status-bar',
-  component: 'SessionMode',
+  component: 'SessionMode' as const,
   props: { modes: [] as string[] },
   surface: 'terminal' as const,
   viewport: { columns: 120, rows: 40 },
@@ -111,7 +113,7 @@ test('resolveDeepSeekConfig checks base URL and resolves token precedence', () =
   ).toBe(null)
 })
 
-test('parseDeepSeekBalance and formatting handle CNY, USD, multi-wallet and BOM', () => {
+test('parseDeepSeekBalance and formatting handle CNY, USD, negative values, strict numbers and BOM', () => {
   const parsed = parseDeepSeekBalance(
     '\uFEFF' +
       JSON.stringify({
@@ -129,9 +131,38 @@ test('parseDeepSeekBalance and formatting handle CNY, USD, multi-wallet and BOM'
       { currency: 'USD', total: 0 },
     ],
   })
+
+  expect(
+    parseDeepSeekBalance(
+      JSON.stringify({
+        is_available: false,
+        balance_infos: [{ currency: 'CNY', total_balance: '-1.50' }],
+      }),
+    ),
+  ).toEqual({
+    available: false,
+    wallets: [{ currency: 'CNY', total: -1.5 }],
+  })
+
+  // Strict numeric parsing rejects trailing junk, empty strings, hex, booleans, and non-finite values.
+  for (const invalid of ['12.3abc', '', '   ', '0x10', 'NaN', 'Infinity', '12.3.4', null, true]) {
+    expect(
+      parseDeepSeekBalance(
+        JSON.stringify({
+          is_available: true,
+          balance_infos: [{ currency: 'CNY', total_balance: invalid }],
+        }),
+      ),
+    ).toBe(undefined)
+  }
+
   expect(formatWallet({ currency: 'CNY', total: 42.5 })).toBe('¥42.50')
   expect(formatWallet({ currency: 'USD', total: 3.2 })).toBe('$3.20')
   expect(formatWallet({ currency: 'EUR', total: 1 })).toBe('EUR 1.00')
+  expect(formatWallet({ currency: 'CNY', total: -1.5 })).toBe('-¥1.50')
+  expect(formatWallet({ currency: 'USD', total: -1.5 })).toBe('-$1.50')
+  expect(formatWallet({ currency: 'EUR', total: -1.5 })).toBe('-EUR 1.50')
+  expect(formatWallet({ currency: 'CNY', total: -0.001 })).toBe('¥0.00')
   expect(parseDeepSeekBalance('not-json')).toBe(undefined)
   expect(parseDeepSeekBalance(JSON.stringify({ is_available: true, balance_infos: [] }))).toBe(
     undefined,
@@ -200,6 +231,32 @@ test('SessionMode draws the balance after the effort and before the context ring
   expect(amountAt).toBeGreaterThan(texts.indexOf('max'))
   expect(texts.filter((text) => text.trim().endsWith('%')).at(-1)).toBe(' 13%')
   expect(texts.findIndex((text) => text.trim().endsWith('13%'))).toBeGreaterThan(amountAt)
+  await ui.unmount()
+})
+
+test('env DeepSeek ANTHROPIC_BASE_URL resolves token from settings.env', async ($, on) => {
+  const requests: Array<{ url: string; auth?: string }> = []
+  mock.env(on, {
+    ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+  })
+  on('settings.read', () => ({
+    value: {
+      env: {
+        ANTHROPIC_AUTH_TOKEN: 'token-from-settings',
+      },
+    },
+  }))
+  on('http.fetch', ($, e) => {
+    requests.push({ url: e.url, auth: e.init?.headers?.Authorization })
+    return balanceResponse('31.40')
+  })
+
+  const clock = mock.clock(on)
+  const ui = await $.ui.mount(SESSION_MODE)
+  await clock.settle()
+
+  expect(requests).toEqual([{ url: DEEPSEEK_BALANCE_URL, auth: 'Bearer token-from-settings' }])
+  expect(await ui.find({ type: 'Text', text: '¥31.40' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -284,8 +341,11 @@ test('balance reads DeepSeek config from settings.env and updates after turn.com
     answer: 'done',
     durationMs: 100,
     isAborted: false,
-    usage: null,
+    reason: 'answer',
+    usage: undefined,
   })
+  // Cooldown has not elapsed yet at virtual time 0 -> still 1 fetch.
+  expect(fetches).toBe(1)
   await clock.advance(10000)
   await clock.settle()
   expect(fetches).toBe(2)
@@ -317,6 +377,275 @@ test('initial fetch failure retries quickly in 3s instead of waiting 30s', async
   await clock.settle()
   expect(attempts).toBe(2)
   expect(await ui.find({ type: 'Text', text: '¥88.00' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('401/403 5-minute backoff is not bypassed by turn.complete or in-flight finally', async ($, on) => {
+  let fetches = 0
+  let releaseSecondFetch: (() => void) | undefined
+  mock.env(on, {
+    ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+    ANTHROPIC_AUTH_TOKEN: 'bad-token',
+  })
+  on('turn.complete', () => ({ text: '' }))
+  on('http.fetch', async () => {
+    fetches += 1
+    if (fetches === 1) {
+      return { value: { status: 401, ok: false, headers: {}, text: 'unauthorized' } }
+    }
+    await new Promise<void>((resolve) => {
+      releaseSecondFetch = resolve
+    })
+    return { value: { status: 403, ok: false, headers: {}, text: 'forbidden' } }
+  })
+
+  const clock = mock.clock(on, { now: 1_700_000_000_000 })
+  const ui = await $.ui.mount(SESSION_MODE)
+  await clock.settle()
+  expect(fetches).toBe(1)
+
+  // turn.complete during 401 backoff must NOT trigger a fetch or shorten backoff.
+  await $.turn.complete({
+    turnId: 't1',
+    answer: 'done',
+    durationMs: 100,
+    isAborted: false,
+    reason: 'answer',
+    usage: undefined,
+  })
+  await clock.advance(10000)
+  await clock.settle()
+  expect(fetches).toBe(1)
+
+  await clock.advance(60000)
+  await clock.settle()
+  expect(fetches).toBe(1)
+
+  // Reach full 300s backoff -> triggers second fetch, which stays in-flight.
+  await clock.advance(230000)
+  await clock.settle()
+  expect(fetches).toBe(2)
+
+  // A turn completes WHILE the 403 fetch is in-flight -> sets balancePendingAfterTurn.
+  await $.turn.complete({
+    turnId: 't2',
+    answer: 'done',
+    durationMs: 100,
+    isAborted: false,
+    reason: 'answer',
+    usage: undefined,
+  })
+  releaseSecondFetch?.()
+  await clock.settle()
+
+  // finally() must NOT schedule a 10s cooldown retry because the fetch failed into 403 backoff.
+  await clock.advance(10000)
+  await clock.settle()
+  expect(fetches).toBe(2)
+
+  await clock.advance(60000)
+  await clock.settle()
+  expect(fetches).toBe(2)
+  await ui.unmount()
+})
+
+test('token switch clears stale balance immediately and retries in 3s on failure', async ($, on) => {
+  let settingsValue: Record<string, unknown> = {
+    env: {
+      ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+      ANTHROPIC_AUTH_TOKEN: 'token-account-a',
+    },
+  }
+  const seenTokens: string[] = []
+  let accountBAttempts = 0
+  mock.env(on, {})
+  on('settings.read', () => ({ value: settingsValue }))
+  on('turn.complete', () => ({ text: '' }))
+  on('http.fetch', ($, e) => {
+    const auth = e.init?.headers?.Authorization ?? ''
+    seenTokens.push(auth)
+    if (auth === 'Bearer token-account-a') return balanceResponse('50.00')
+    accountBAttempts += 1
+    if (accountBAttempts === 1) throw new Error('transient error for account B')
+    return balanceResponse('12.00')
+  })
+
+  const clock = mock.clock(on)
+  const ui = await $.ui.mount(SESSION_MODE)
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: '¥50.00' })).toBeDefined()
+
+  // Switch to account B -> next refresh clears account A's stale balance immediately,
+  // fails on attempt 1, and uses the fast 3s initial retry interval instead of 30s.
+  settingsValue = {
+    env: {
+      ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+      ANTHROPIC_AUTH_TOKEN: 'token-account-b',
+    },
+  }
+  await clock.advance(10000)
+  await $.turn.complete({
+    turnId: 't-switch',
+    answer: 'ok',
+    durationMs: 50,
+    isAborted: false,
+    reason: 'answer',
+    usage: undefined,
+  })
+  await clock.settle()
+  expect(await ui.find({ type: 'Text', text: '¥50.00' })).toBe(undefined)
+  expect(accountBAttempts).toBe(1)
+
+  await clock.advance(3000)
+  await clock.settle()
+  expect(accountBAttempts).toBe(2)
+  expect(await ui.find({ type: 'Text', text: '¥12.00' })).toBeDefined()
+  expect(seenTokens).toEqual([
+    'Bearer token-account-a',
+    'Bearer token-account-b',
+    'Bearer token-account-b',
+  ])
+  await ui.unmount()
+})
+
+test('idle-aware cadence backs off from 60s to 300s after 5m idle and resumes on turn.complete', async ($, on) => {
+  let fetches = 0
+  mock.env(on, {
+    ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+    ANTHROPIC_AUTH_TOKEN: 'idle-token',
+  })
+  on('turn.complete', () => ({ text: '' }))
+  on('http.fetch', () => {
+    fetches += 1
+    return balanceResponse(`${100 - fetches}.00`)
+  })
+
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const ui = await $.ui.mount(SESSION_MODE)
+  await clock.settle()
+  expect(fetches).toBe(1)
+
+  // Active refreshes every 60s for 5 minutes (at +60s, +120s, +180s, +240s, +300s).
+  for (let i = 2; i <= 6; i += 1) {
+    await clock.advance(60000)
+    await clock.settle()
+    expect(fetches).toBe(i)
+  }
+
+  // At +300s the session has been idle for 5 minutes -> next refresh backs off to 300s.
+  await clock.advance(60000)
+  await clock.settle()
+  expect(fetches).toBe(6)
+
+  await clock.advance(239000)
+  await clock.settle()
+  expect(fetches).toBe(6)
+
+  await clock.advance(1000)
+  await clock.settle()
+  expect(fetches).toBe(7)
+
+  // Completing a turn immediately wakes the cadence back to active (cooldown > 10s elapsed).
+  await clock.advance(15000)
+  await $.turn.complete({
+    turnId: 't-wake',
+    answer: 'done',
+    durationMs: 100,
+    isAborted: false,
+    reason: 'answer',
+    usage: undefined,
+  })
+  await clock.settle()
+  expect(fetches).toBe(8)
+
+  // Back to 60s active cadence.
+  await clock.advance(60000)
+  await clock.settle()
+  expect(fetches).toBe(9)
+  await ui.unmount()
+})
+
+test('$.store shared balance cache avoids redundant fetch while fresh and never stores plaintext token', async ($, on) => {
+  const secretToken = 'sk-super-secret-plaintext-token-987654321'
+  const tokenHash = await sha256Hex(secretToken)
+  const cacheKey = balanceCacheKey(DEEPSEEK_BALANCE_URL, tokenHash)
+  const storeEntries = new Map<string, unknown>([
+    [
+      cacheKey,
+      {
+        balance: { available: true, wallets: [{ currency: 'CNY', total: 77.77 }] },
+        fetchedAt: 10_000,
+      },
+    ],
+  ])
+  let fetches = 0
+
+  mock.env(on, {
+    ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+    ANTHROPIC_AUTH_TOKEN: secretToken,
+  })
+  on('store.get', ($, e) => ({ value: storeEntries.get(e.key) }))
+  on('store.set', ($, e) => {
+    storeEntries.set(e.key, e.value)
+    return { value: undefined }
+  })
+  on('http.fetch', () => {
+    fetches += 1
+    return balanceResponse('55.55')
+  })
+
+  // At now=30_000, cached entry from 10_000 is 20s old (< 60s TTL) -> cache hit, 0 fetches.
+  const clock = mock.clock(on, { now: 30_000 })
+  const ui = await $.ui.mount(SESSION_MODE)
+  await clock.settle()
+  expect(fetches).toBe(0)
+  expect(await ui.find({ type: 'Text', text: '¥77.77' })).toBeDefined()
+
+  // Advance remaining 40s to reach 60s TTL -> refreshes from API and writes back to $.store.
+  await clock.advance(40_000)
+  await clock.settle()
+  expect(fetches).toBe(1)
+  expect(await ui.find({ type: 'Text', text: '¥55.55' })).toBeDefined()
+
+  // Verify $.store holds the updated balance and NEVER stores the plaintext token in keys or values.
+  const keys = Array.from(storeEntries.keys())
+  expect(keys).toEqual([cacheKey])
+  for (const [key, stored] of storeEntries.entries()) {
+    expect(key.includes(secretToken)).toBe(false)
+    expect(JSON.stringify(stored).includes(secretToken)).toBe(false)
+    expect(stored).toEqual({
+      balance: { available: true, wallets: [{ currency: 'CNY', total: 55.55 }] },
+      fetchedAt: 70_000,
+    })
+  }
+  await ui.unmount()
+})
+
+test('mock.store works seamlessly for cross-session cache hits', async ($, on) => {
+  const token = 'sk-mock-store-token'
+  const cacheKey = balanceCacheKey(DEEPSEEK_BALANCE_URL, await sha256Hex(token))
+  let fetches = 0
+
+  mock.env(on, {
+    ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+    ANTHROPIC_AUTH_TOKEN: token,
+  })
+  mock.store(on, {
+    [cacheKey]: {
+      balance: { available: true, wallets: [{ currency: 'CNY', total: 91.25 }] },
+      fetchedAt: 50_000,
+    },
+  })
+  on('http.fetch', () => {
+    fetches += 1
+    return balanceResponse('90.00')
+  })
+
+  const clock = mock.clock(on, { now: 60_000 })
+  const ui = await $.ui.mount(SESSION_MODE)
+  await clock.settle()
+  expect(fetches).toBe(0)
+  expect(await ui.find({ type: 'Text', text: '¥91.25' })).toBeDefined()
   await ui.unmount()
 })
 

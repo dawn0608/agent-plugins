@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createBalanceStore } from '../src/client/store.js';
+import { createBalanceStore, primaryWallet, walletTotal } from '../src/client/store.js';
 
 function mockChannel(t) {
   const calls = [];
@@ -145,4 +145,31 @@ test('a network failure exposes an error for the current session and recovers on
   assert.equal(store.current().status, 'ready');
   assert.equal(store.current().reason, undefined);
   assert.equal(store.current().cost.total, 2);
+});
+
+test('walletTotal preserves negative balances and primaryWallet prefers non-zero CNY or first non-zero wallet', () => {
+  assert.equal(walletTotal({ total: -5.25, toppedUp: 0, granted: 0 }), -5.25);
+  assert.equal(walletTotal({ total: 0, toppedUp: 10, granted: 2 }), 12);
+  assert.equal(walletTotal({ total: 0, toppedUp: 0, granted: 0 }), 0);
+
+  assert.equal(primaryWallet([
+    { currency: 'USD', total: 5 },
+    { currency: 'CNY', total: 20 },
+  ]).currency, 'CNY');
+  assert.equal(primaryWallet([
+    { currency: 'USD', total: 5 },
+    { currency: 'CNY', total: 0 },
+  ]).currency, 'USD');
+  assert.equal(primaryWallet([
+    { currency: 'USD', total: 0 },
+    { currency: 'CNY', total: 0 },
+  ]).currency, 'CNY');
+});
+
+test('refreshBalance appends refresh=1 to bypass host failure cache', async t => {
+  const { calls, store } = mockChannel(t);
+  const read = store.refresh({ sessionId: 'A', force: true, refreshBalance: true });
+  calls[0].resolve(1);
+  await read;
+  assert.equal(calls[0].url, 'api/cost-overview/state?session=A&refresh=1');
 });

@@ -1,16 +1,33 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { apply, inject } from '../lib/index.js';
 
-test('only the connection route is registered and serves GET and HEAD', async t => {
-  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+
+const pricingHtml = `<table>
+  <tr><td>模型</td><td>deepseek-flash</td><td>deepseek-v4-pro</td></tr>
+  <tr><td>价格</td><td>百万tokens输入（缓存命中）</td><td>空闲时段</td><td>0.02元</td><td>0.15元</td></tr>
+  <tr><td>高峰时段</td><td>0.04元</td><td>0.30元</td></tr>
+  <tr><td>百万tokens输入（缓存未命中）</td><td>空闲时段</td><td>1元</td><td>4.5元</td></tr>
+  <tr><td>高峰时段</td><td>2元</td><td>9.0元</td></tr>
+  <tr><td>百万tokens输出</td><td>空闲时段</td><td>4元</td><td>13.5元</td></tr>
+  <tr><td>高峰时段</td><td>8元</td><td>27.0元</td></tr>
+</table>`;
+
+test('only the connection route is registered and serves GET and HEAD without leaking baseURL', async t => {
+  const userAgents = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    userAgents.push(init?.headers?.['user-agent']);
+    return new Response(null, { status: 503 });
+  });
   const missingKey = `DSH_COST_OVERVIEW_TEST_${randomUUID()}`;
 
   let channelRoute;
   apply({
     get: name => name === 'settings' ? {
-      describe: () => [{ ns: 'llm-deepseek', value: { apiKeyEnv: missingKey } }],
+      describe: () => [{ ns: 'llm-deepseek', value: { apiKeyEnv: missingKey, baseURL: 'https://internal.proxy.local/v1' } }],
     } : undefined,
     effect: register => register(),
     webServer: { register: () => assert.fail('registered a route outside the connection') },
@@ -24,15 +41,155 @@ test('only the connection route is registered and serves GET and HEAD', async t 
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
   const state = await response.json();
-  assert.deepEqual(
-    { ok: state.balance.ok, reason: state.balance.reason, apiKeyEnv: state.balance.apiKeyEnv },
-    { ok: false, reason: 'missing-key', apiKeyEnv: missingKey },
-  );
+  assert.deepEqual(state.balance, { ok: false, reason: 'missing-key', apiKeyEnv: missingKey });
+  assert.equal('baseURL' in state.balance, false);
   assert.deepEqual(state.cost, { ok: false, reason: 'price-failed' });
+  assert.equal(state.pricing.error, 'network');
+  assert.equal(userAgents[0], `dsh-cost-overview/${pkg.version}`);
 
   const head = await channelRoute.fetch(new Request(url, { method: 'HEAD' }));
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
+});
+
+test('distinguishes pricing parse failures, invalid baseURL, non-JSON balance pages, and immediate key recovery', async t => {
+  let apiKey;
+  let baseURL = 'file:///etc/passwd';
+  let balanceResponse = () => new Response('<html>oops</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+  let balanceFetches = 0;
+
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (String(url).includes('api-docs.deepseek.com')) {
+      return new Response('<html>not a price table</html>', { status: 200 });
+    }
+    balanceFetches += 1;
+    return balanceResponse();
+  });
+
+  let route;
+  apply({
+    get: name => {
+      if (name === 'settings') return { describe: () => [{ ns: 'llm-deepseek', value: { apiKeyEnv: 'TEST_KEY', baseURL } }] };
+      if (name === 'credentials') return { resolve: async () => (apiKey ? { value: apiKey } : undefined) };
+      return undefined;
+    },
+    effect: register => register(),
+    connection: { fetch: { register: value => { route = value; } } },
+  });
+
+  const read = async (query = '') => (await route.fetch(new Request(`http://localhost/api/cost-overview/state${query}`))).json();
+
+  // First call: missing-key (not cached) + pricing 200 invalid HTML -> 'parse'.
+  let state = await read();
+  assert.equal(state.balance.reason, 'missing-key');
+  assert.equal(state.pricing.error, 'parse');
+  assert.equal(balanceFetches, 0);
+
+  // Key configured right away: missing-key was not cached, invalid protocol rejected without fetch.
+  apiKey = 'sk-test';
+  state = await read();
+  assert.equal(state.balance.reason, 'invalid-url');
+  assert.equal(balanceFetches, 0);
+
+  // Switch to valid HTTPS URL and bypass failure cache via ?refresh=1 -> non-JSON 200 -> invalid-response.
+  baseURL = 'https://api.deepseek.com/v1';
+  state = await read('?refresh=1');
+  assert.equal(state.balance.reason, 'invalid-response');
+  assert.equal(balanceFetches, 1);
+
+  // Bypass failure cache again once upstream recovers -> ready balance!
+  balanceResponse = () => Response.json({
+    is_available: true,
+    balance_infos: [{ currency: 'CNY', total_balance: '12.50', granted_balance: '0', topped_up_balance: '12.50' }],
+  });
+  state = await read('?refresh=1');
+  assert.equal(state.balance.ok, true);
+  assert.equal(state.balance.wallets[0].total, 12.5);
+  assert.equal(balanceFetches, 2);
+});
+
+test('uses sessionProjections.snapshot, folds incrementally via session/event, and refreshes empty-model selection', async t => {
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (String(url).includes('api-docs.deepseek.com')) return new Response(pricingHtml, { status: 200 });
+    return Response.json({
+      is_available: true,
+      balance_infos: [{ currency: 'CNY', total_balance: '50.00', granted_balance: '0', topped_up_balance: '50.00' }],
+    });
+  });
+
+  const listeners = new Map();
+  const emit = (event, ...args) => { for (const fn of listeners.get(event) ?? []) fn(...args); };
+  let snapshotCalls = 0;
+  let currentModel = 'deepseek-flash';
+  const session = {
+    id: 'live-1',
+    seq: 0,
+    snapshotEvents() {
+      snapshotCalls += 1;
+      return [];
+    },
+  };
+  let route;
+  apply({
+    on(event, fn) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+      return () => {};
+    },
+    get: name => {
+      if (name === 'credentials') return { resolve: async () => ({ value: 'sk-live' }) };
+      if (name === 'sessions') return { get: id => (id === 'live-1' ? session : undefined) };
+      if (name === 'sessionProjections') {
+        return {
+          snapshot(target, keys) {
+            assert.equal(target, session);
+            assert.deepEqual(keys, ['modelSelection']);
+            return { asOfSeq: session.seq - 1, values: { modelSelection: { next: { provider: 'deepseek', model: currentModel }, lastUsed: null } } };
+          },
+          stateOf() {
+            assert.fail('must not call deprecated sessionProjections.stateOf');
+          },
+        };
+      }
+      return undefined;
+    },
+    effect: register => register(),
+    connection: { fetch: { register: value => { route = value; } } },
+  });
+
+  const read = async () => (await route.fetch(new Request('http://localhost/api/cost-overview/state?session=live-1'))).json();
+
+  // Before any calls: selection reflects currentModel, and changing selection without seq bump is NOT stale.
+  let state = await read();
+  assert.equal(state.cost.ok, true);
+  assert.equal(state.cost.selection.model, 'deepseek-flash');
+  assert.equal(snapshotCalls, 0);
+
+  currentModel = 'deepseek-v4-pro';
+  state = await read();
+  assert.equal(state.cost.selection.model, 'deepseek-v4-pro');
+  assert.equal(snapshotCalls, 0);
+
+  // Append live events via session/event: incremental fold without calling snapshotEvents().
+  const ev0 = {
+    seq: 0,
+    type: 'assistant/message',
+    time: Date.parse('2026-11-05T20:00:00+08:00'),
+    data: {
+      message: { source: { provider: 'deepseek', model: 'deepseek-flash' } },
+      usage: { inputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+    },
+  };
+  session.seq = 1;
+  emit('session/event', session, ev0);
+  state = await read();
+  assert.equal(state.cost.calls, 1);
+  assert.equal(state.cost.total, 1);
+  assert.equal(snapshotCalls, 0);
+
+  // Disposal clears cached state cleanly.
+  emit('session/disposed', session);
 });
 
 test('disposing the host cancels upstream price and balance reads', async t => {

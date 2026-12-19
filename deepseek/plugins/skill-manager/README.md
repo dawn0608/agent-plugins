@@ -23,7 +23,7 @@ Restart Harness if prompted. Fully quit Desktop before changing its profile thro
 
 ## Requirements and limitations
 
-- Requires Harness `>=0.2.2-rc.1 <0.3.0` and Node.js 24 or later. No other AI tools or background service are required.
+- Requires Harness `>=0.2.2-rc.1 <0.4.0` and Node.js 24 or later. No other AI tools or background service are required.
 - Read-only: skill loading and invocation follow Harness's native rules and skill frontmatter. The plugin does not modify skills or application configurations.
 
 ## Development

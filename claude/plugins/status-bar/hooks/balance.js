@@ -1,6 +1,7 @@
 export const DEEPSEEK_BALANCE_URL = 'https://api.deepseek.com/user/balance'
 
 const DEEPSEEK_HOST = 'api.deepseek.com'
+const DECIMAL_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
 
 function firstNonEmpty(...values) {
   for (const value of values) {
@@ -10,6 +11,52 @@ function firstNonEmpty(...values) {
     }
   }
   return undefined
+}
+
+export async function sha256Hex(value) {
+  if (typeof crypto !== 'undefined' && crypto?.subtle?.digest) {
+    const bytes = new TextEncoder().encode(value)
+    const digest = await crypto.subtle.digest('SHA-256', bytes)
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  }
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 2654435761)
+    h2 = Math.imul(h2 ^ ch, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0')
+}
+
+export function balanceCacheKey(url, tokenHash) {
+  return `deepseek:balance:${url}:${tokenHash}`
+}
+
+export function isValidBalance(value) {
+  if (!value || typeof value !== 'object') return false
+  if (typeof value.available !== 'boolean') return false
+  if (!Array.isArray(value.wallets) || value.wallets.length === 0) return false
+  return value.wallets.every(
+    (wallet) =>
+      wallet &&
+      typeof wallet === 'object' &&
+      typeof wallet.currency === 'string' &&
+      wallet.currency !== '' &&
+      typeof wallet.total === 'number' &&
+      Number.isFinite(wallet.total),
+  )
+}
+
+function parseStrictBalanceNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!DECIMAL_NUMBER_RE.test(trimmed)) return undefined
+  const total = Number(trimmed)
+  return Number.isFinite(total) ? total : undefined
 }
 
 export function isDeepSeekBaseUrl(value) {
@@ -62,8 +109,8 @@ export function parseDeepSeekBalance(text) {
   const wallets = []
   for (const info of body.balance_infos) {
     if (!info || typeof info !== 'object') continue
-    const total = Number.parseFloat(info.total_balance)
-    if (!Number.isFinite(total)) continue
+    const total = parseStrictBalanceNumber(info.total_balance)
+    if (total === undefined) continue
     const currency =
       typeof info.currency === 'string' && info.currency.trim() !== ''
         ? info.currency.trim().toUpperCase()
@@ -86,10 +133,12 @@ export function pickPrimaryWallets(wallets) {
 }
 
 export function formatWallet({ currency, total }) {
-  const value = Number.isFinite(total) ? total.toFixed(2) : '0.00'
-  if (currency === 'CNY') return `¥${value}`
-  if (currency === 'USD') return `$${value}`
-  return `${currency} ${value}`
+  const safe = Number.isFinite(total) ? total : 0
+  const absText = Math.abs(safe).toFixed(2)
+  const sign = safe < 0 && absText !== '0.00' ? '-' : ''
+  if (currency === 'CNY') return `${sign}¥${absText}`
+  if (currency === 'USD') return `${sign}$${absText}`
+  return `${sign}${currency} ${absText}`
 }
 
 function walletColor({ currency, total }) {

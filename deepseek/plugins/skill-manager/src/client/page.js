@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createElement as h, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { request } from './api.js';
 import { createCatalog } from './catalog.js';
 import { createTranslator } from './i18n.js';
@@ -35,6 +35,16 @@ function CatalogRows({ skills, query, translate: t, openDetail, controls }) {
   }));
 }
 
+function safeRepositoryUrl(value) {
+  if (typeof value !== 'string') return undefined;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function SkillDetail({ skill, titleRef, translate: t, back, controls }) {
   const { BackIcon, SkillDocument, SkillEmblem, Tag } = controls;
   const [preview, setPreview] = useState(null);
@@ -48,8 +58,16 @@ function SkillDetail({ skill, titleRef, translate: t, back, controls }) {
     return () => pending.abort();
   }, [skill.id, attempt]);
 
+  const onRetry = useCallback(() => {
+    setPreview(null);
+    setAttempt(value => value + 1);
+  }, []);
+
   const origin = preview?.origin ?? skill.origin;
-  const repository = origin === 'third-party' ? preview?.repository : undefined;
+  const rawRepository = preview && !preview.error ? preview.repository : skill.repository;
+  const repository = origin === 'third-party' || origin === 'self'
+    ? safeRepositoryUrl(rawRepository)
+    : undefined;
   const repositoryLabel = repository?.replace(/^https:\/\/(?:github\.com\/)?/, '').replace(/\/$/, '');
   const originLabel = t(origin ? 'origin-' + origin : 'unknownOrigin');
   return h('div', { className: 'dshskill_detail' },
@@ -69,7 +87,7 @@ function SkillDetail({ skill, titleRef, translate: t, back, controls }) {
           h('span', { className: 'dshskill_attributionText', title: originLabel }, originLabel))),
       skill.description && h('p', { className: 'dshskill_detailDescription' }, skill.description)),
     h('div', { className: 'dshskill_detailSections' },
-      h(SkillDocument, { preview, translate: t, onRetry: () => { setPreview(null); setAttempt(value => value + 1); } })));
+      h(SkillDocument, { preview, translate: t, onRetry })));
 }
 
 export function createPage(locale, controls, createStore = createCatalog) {

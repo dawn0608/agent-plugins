@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { notice } from "./notice.mjs";
 
@@ -27,6 +27,10 @@ function winPsEnv() {
   return env;
 }
 
+function setupHint() {
+  return `Claude Code 通知助手未初始化，请运行：node "${path.join(pluginRoot, "scripts", "setup.mjs")}" --data-dir "${dataDir}"`;
+}
+
 try {
   const raw = fs.readFileSync(0, "utf8").replace(/^\uFEFF/, "").trim();
   const result = await notice(raw ? JSON.parse(raw) : null);
@@ -34,11 +38,12 @@ try {
     console.log(JSON.stringify(result));
   } else if (result) {
     if (process.platform === "win32") {
-      const dataIcon = path.join(dataDir, "Claude.png");
-      const icon = fs.existsSync(dataIcon)
-        ? dataIcon
-        : path.join(pluginRoot, "assets", "Claude.png");
-      const sent = spawnSync(
+      const icon = path.join(dataDir, "Claude.png");
+      if (!fs.existsSync(icon)) {
+        console.error(setupHint());
+        process.exit(0);
+      }
+      const child = spawn(
         winPowerShell(),
         [
           "-NoLogo",
@@ -52,45 +57,21 @@ try {
           icon,
         ],
         {
-          input: JSON.stringify(result),
-          encoding: "utf8",
+          detached: true,
           env: winPsEnv(),
           windowsHide: true,
-          timeout: 10000,
+          stdio: ["pipe", "ignore", "ignore"],
         },
       );
-      if (sent.status !== 0) {
-        console.error("Claude Code 通知未送达，请检查系统通知权限。");
-      }
+      child.on("error", () => {});
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify(result));
+      child.unref();
     } else if (process.platform === "darwin") {
-      const legacyContents = path.join(
-        os.homedir(),
-        "Applications",
-        "Claude Code 通知助手.app",
-        "Contents",
-      );
-      const legacyExe = path.join(legacyContents, "Resources", "notify");
-      let useLegacy = false;
-      try {
-        useLegacy =
-          fs.statSync(legacyExe).isFile() &&
-          fs
-            .readFileSync(path.join(legacyContents, "Info.plist"), "utf8")
-            .includes("local.dawn.claudecode.notifier");
-      } catch {}
-      let exe;
-      let input = result;
-      if (useLegacy) {
-        exe = legacyExe;
-        input = { title: result.title, message: result.body };
-      } else {
-        exe = path.join(dataDir, "Claude Code.app", "Contents", "MacOS", "Notify");
-        if (!fs.existsSync(exe)) {
-          console.error(
-            `Claude Code 通知助手未初始化，请运行：node "${path.join(pluginRoot, "scripts", "setup.mjs")}"`,
-          );
-          process.exit(0);
-        }
+      const exe = path.join(dataDir, "Claude Code.app", "Contents", "MacOS", "Notify");
+      if (!fs.existsSync(exe)) {
+        console.error(setupHint());
+        process.exit(0);
       }
       // 脱离钩子进程异步投递，避免首次授权弹窗在超时中被强杀导致系统自动拒绝。
       const child = spawn(exe, [], {
@@ -99,7 +80,7 @@ try {
       });
       child.on("error", () => {});
       child.stdin.on("error", () => {});
-      child.stdin.end(JSON.stringify(input));
+      child.stdin.end(JSON.stringify(result));
       child.unref();
     }
   }

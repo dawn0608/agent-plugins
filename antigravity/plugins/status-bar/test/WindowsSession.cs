@@ -8,6 +8,17 @@ using System.Text;
 using System.Threading;
 
 class WindowsSession {
+    static string ReadTextSafe(string path) {
+        try {
+            if (!File.Exists(path)) return "";
+            using (var st = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var r = new StreamReader(st, Encoding.UTF8)) return r.ReadToEnd();
+        } catch (IOException) {
+            return "";
+        } catch (UnauthorizedAccessException) {
+            return "";
+        }
+    }
     static int Main(string[] args) {
         try { return Run(args); }
         catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
@@ -50,13 +61,11 @@ class WindowsSession {
             DateTime deadline = DateTime.UtcNow.AddSeconds(20);
             bool renewedOk = false;
             while (DateTime.UtcNow < deadline) {
-                if (File.Exists(cache + ".renewed")) {
-                    string line = File.ReadAllText(cache + ".renewed");
-                    if (line.Contains("91%") && line.Contains("83%") && line.Contains("88%") &&
-                        File.Exists(requests) && File.ReadAllLines(requests).Length == 1) {
-                        renewedOk = true;
-                        break;
-                    }
+                string line = ReadTextSafe(cache + ".renewed");
+                if (line.Length > 0 && line.Contains("91%") && line.Contains("83%") && line.Contains("88%") &&
+                    File.Exists(requests) && File.ReadAllLines(requests).Length == 1) {
+                    renewedOk = true;
+                    break;
                 }
                 Thread.Sleep(200);
             }
@@ -70,12 +79,12 @@ class WindowsSession {
                 Encoding.UTF8);
             DateTime compactDeadline = DateTime.UtcNow.AddSeconds(10);
             while (DateTime.UtcNow < compactDeadline) {
-                string line = File.ReadAllText(cache + ".renewed");
-                if (line.Contains("91%") && line.Contains("83%") && line.Contains("4%") && !line.Contains("88%") &&
+                string line = ReadTextSafe(cache + ".renewed");
+                if (line.Length > 0 && line.Contains("91%") && line.Contains("83%") && line.Contains("4%") && !line.Contains("88%") &&
                     File.ReadAllLines(requests).Length == 1) return 0;
                 Thread.Sleep(200);
             }
-            throw new Exception("local compact watch failed; renewed=" + File.ReadAllText(cache + ".renewed") +
+            throw new Exception("local compact watch failed; renewed=" + ReadTextSafe(cache + ".renewed") +
                 ", calls=" + File.ReadAllLines(requests).Length);
         }
     }

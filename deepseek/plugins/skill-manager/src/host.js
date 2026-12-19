@@ -24,13 +24,18 @@ export function createSkillManager({ agentsHome, skills, agentPresets }) {
     try { lease = await agentPresets.acquireScope(); }
     catch { throw new ManagerError('unavailable'); }
     try {
-      signal?.throwIfAborted();
+      if (signal?.aborted) throw new ManagerError('unavailable');
       return await operation({ signal, scope: lease.key });
     } finally { await lease[Symbol.asyncDispose](); }
   }
 
   async function snapshot(options) {
     try { return await skills.snapshot(options); }
+    catch { throw new ManagerError('unavailable'); }
+  }
+
+  async function readSkill(name, options) {
+    try { return await skills.get(name, options); }
     catch { throw new ManagerError('unavailable'); }
   }
 
@@ -45,6 +50,7 @@ export function createSkillManager({ agentsHome, skills, agentPresets }) {
     }
     return scoped(signal, async options => {
       const { skills: entries, complete } = await snapshot(options);
+      if (signal?.aborted) throw new ManagerError('unavailable');
       if (payload.action === 'list') {
         const provenance = await readProvenance(agentsHome);
         return {
@@ -57,7 +63,8 @@ export function createSkillManager({ agentsHome, skills, agentPresets }) {
       }
       const entry = entries.find(skill => skillId(skill) === payload.id);
       if (!entry) throw new ManagerError(complete ? 'not-found' : 'incomplete');
-      const actual = await skills.get(entry.name, options);
+      const actual = await readSkill(entry.name, options);
+      if (signal?.aborted) throw new ManagerError('unavailable');
       if (!actual || skillId(actual) !== payload.id) throw new ManagerError('conflict');
       return { body: actual.content, ...await skillProvenance(actual, await readProvenance(agentsHome), shipped) };
     });

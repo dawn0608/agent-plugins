@@ -23,7 +23,7 @@ dsh plugin --profile <profile> add @dawn0608/dsh-skill-manager
 
 ## 环境要求与限制
 
-- 要求 Harness `>=0.2.2-rc.1 <0.3.0` 和 Node.js 24 或更高版本，不依赖其他 AI 工具或后台服务。
+- 要求 Harness `>=0.2.2-rc.1 <0.4.0` 和 Node.js 24 或更高版本，不依赖其他 AI 工具或后台服务。
 - 插件仅供浏览，技能加载与调用遵循 Harness 原生规则和技能自身的 frontmatter，不修改技能或应用配置。
 
 ## 开发

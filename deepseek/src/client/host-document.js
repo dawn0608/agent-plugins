@@ -2,7 +2,7 @@
  * A local unified/mdast pipeline keeps GFM and math self-contained; HTML and
  * unauthorized images never enter the document. See THIRD_PARTY_NOTICES.md.
  */
-import { createElement as h, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createElement as h, memo, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -90,7 +90,10 @@ function remarkWideTables() {
   };
 }
 
-function Document({ markdown, labels }) {
+const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkWideTables];
+const REHYPE_PLUGINS = [[rehypeKatex, { trust: false, throwOnError: false, strict: 'ignore' }]];
+
+const Document = memo(function Document({ markdown, labels }) {
   const prefix = `dshdoc-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}-`;
   const components = useMemo(() => ({
     // Images have no authorized resolver in skill previews, including remote ones.
@@ -103,16 +106,22 @@ function Document({ markdown, labels }) {
       tabIndex: 0,
     }, h('table', null, children)),
   }), [labels.code]);
+  const remarkRehypeOptions = useMemo(() => ({
+    footnoteLabel: labels.footnotes,
+    footnoteBackLabel: labels.footnotes,
+    clobberPrefix: prefix,
+  }), [labels.footnotes, prefix]);
   return h('div', { className: 'dshdoc_md_markdown' }, h(Markdown, {
-    skipHtml: true, urlTransform: safeUrl,
-    remarkPlugins: [remarkGfm, remarkMath, remarkWideTables],
-    rehypePlugins: [[rehypeKatex, { trust: false, throwOnError: false, strict: 'ignore' }]],
-    remarkRehypeOptions: { footnoteLabel: labels.footnotes, footnoteBackLabel: labels.footnotes, clobberPrefix: prefix },
+    skipHtml: true,
+    urlTransform: safeUrl,
+    remarkPlugins: REMARK_PLUGINS,
+    rehypePlugins: REHYPE_PLUGINS,
+    remarkRehypeOptions,
     components,
   }, markdown));
-}
+});
 
-export function DetailDocument({ state, labels, onRetry }) {
+export const DetailDocument = memo(function DetailDocument({ state, labels, onRetry }) {
   if (state.status === 'none') return null;
   let body;
   if (state.status === 'found') body = h('div', { className: 'dshdoc_detail_document', role: 'region', 'aria-label': labels.title, tabIndex: 0 },
@@ -123,4 +132,4 @@ export function DetailDocument({ state, labels, onRetry }) {
   else body = h('div', { className: 'dshdoc_detail_skeleton', role: 'status', 'aria-label': labels.loading, 'aria-busy': true },
     ...['long', 'long', 'short'].map((width, index) => h('span', { key: index, className: `dshdoc_detail_bar dshdoc_detail_${width}` })));
   return h('section', { className: 'dshdoc_detail_section', 'data-detail-document': '' }, body);
-}
+});

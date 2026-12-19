@@ -6,7 +6,7 @@ export class SkillError extends Error {
 }
 
 const HOST_ERRORS = new Set([
-  'invalid', 'conflict', 'not-found',
+  'invalid', 'conflict', 'not-found', 'too-large',
   'unavailable', 'forbidden', 'internal', 'incomplete',
 ]);
 

@@ -5,12 +5,22 @@ import * as ReactDOM from 'react-dom';
 import { countText, currencySymbol, money } from './format.js';
 import { createTranslator, registerLocale } from './i18n.js';
 import { usePanelPosition } from './position.js';
-import { createBalanceStore, walletTotal } from './store.js';
+import { createBalanceStore, primaryWallet, walletTotal } from './store.js';
 import css from './style.css';
 
 const h = React.createElement;
 
-function createEntry(translate) {
+function createEntry(ctx, translate) {
+  const subscribeLocale = listener => (typeof ctx.locale?.subscribe === 'function' ? ctx.locale.subscribe(listener) : () => {});
+  const localeVersion = () => {
+    try {
+      const snapshot = ctx.locale?.getSnapshot?.();
+      return snapshot?.revision ?? snapshot?.active ?? '';
+    } catch {
+      return '';
+    }
+  };
+
   function reasonLabel(reason) {
     switch (reason) {
       case 'missing-key': return translate('reasonMissingKey');
@@ -29,8 +39,10 @@ function createEntry(translate) {
 
   function balanceLabel(snapshot) {
     if (snapshot.status === 'ready') {
-      const wallet = snapshot.wallets[0];
-      return translate('pillBalance', { amount: money(walletTotal(wallet), currencySymbol(wallet.currency)) });
+      const wallet = primaryWallet(snapshot.wallets);
+      if (wallet !== undefined) {
+        return translate('pillBalance', { amount: money(walletTotal(wallet), currencySymbol(wallet.currency)) });
+      }
     }
     if (snapshot.status === 'loading' || snapshot.status === 'idle') {
       return translate('pillBalanceLoading');
@@ -44,7 +56,7 @@ function createEntry(translate) {
 
   function Panel({ cost, snapshot, position, panelRef }) {
     const ready = snapshot.status === 'ready';
-    const wallet = ready ? snapshot.wallets[0] : undefined;
+    const wallets = ready && Array.isArray(snapshot.wallets) ? snapshot.wallets : [];
     const cells = [];
     const push = (key, label, value) => {
       cells.push(h('dt', { key: `${key}-l` }, label));
@@ -74,12 +86,27 @@ function createEntry(translate) {
       push('state', translate('statusLabel'), reasonLabel(cost?.reason ?? snapshot.reason));
     }
 
-    if (ready && wallet !== undefined) {
+    if (wallets.length === 1) {
+      const wallet = wallets[0];
       const walletSymbol = currencySymbol(wallet.currency);
       push('balance', translate('balanceLabel'), money(walletTotal(wallet), walletSymbol));
       if ((Number(wallet.granted) || 0) > 0) {
         push('bonus', translate('bonusLabel'), money(wallet.granted, walletSymbol));
       }
+    } else if (wallets.length > 1) {
+      wallets.forEach((wallet, index) => {
+        const walletSymbol = currencySymbol(wallet.currency);
+        const prefix = wallet.currency ? `${wallet.currency} ` : '';
+        push(`balance-${index}`, index === 0 ? translate('balanceLabel') : '',
+          `${prefix}${money(walletTotal(wallet), walletSymbol)}`);
+      });
+      const grantedWallets = wallets.filter(wallet => (Number(wallet.granted) || 0) > 0);
+      grantedWallets.forEach((wallet, index) => {
+        const walletSymbol = currencySymbol(wallet.currency);
+        const prefix = wallet.currency ? `${wallet.currency} ` : '';
+        push(`bonus-${index}`, index === 0 ? translate('bonusLabel') : '',
+          `${prefix}${money(wallet.granted, walletSymbol)}`);
+      });
     } else {
       push('balance', translate('balanceLabel'), snapshot.status === 'loading' || snapshot.status === 'idle'
         ? translate('balanceLoading')
@@ -107,6 +134,7 @@ function createEntry(translate) {
   }
 
   function CostOverviewEntry(props) {
+    React.useSyncExternalStore(subscribeLocale, localeVersion, localeVersion);
     const usage = props.useProjection('tokenUsage');
     const { sessionId } = props;
     const [snapshot, setSnapshot] = React.useState(null);
@@ -139,18 +167,23 @@ function createEntry(translate) {
     }, []);
 
     React.useEffect(() => {
-      const store = storeRef.current;
-      return watchRefresh(() => store.refresh({ sessionId }), 300000);
+      setOpen(false);
     }, [sessionId]);
 
     React.useEffect(() => {
+      if (!used) return;
+      const store = storeRef.current;
+      return watchRefresh(() => store.refresh({ sessionId }), 300000);
+    }, [sessionId, used]);
+
+    React.useEffect(() => {
       const previous = previousUsage.current;
-      previousUsage.current = { sessionId, key: usageKey };
-      // The mount and switch read already covers the initial projection.
-      if (usageKey !== '' && previous?.sessionId === sessionId && previous?.key !== usageKey) {
+      previousUsage.current = { sessionId, used, key: usageKey };
+      // The mount/activation read already covers the initial transition to used.
+      if (used && usageKey !== '' && previous?.sessionId === sessionId && previous?.used && previous?.key !== usageKey) {
         storeRef.current?.refresh({ sessionId, force: true });
       }
-    }, [sessionId, usageKey]);
+    }, [sessionId, used, usageKey]);
 
     React.useEffect(() => {
       if (!showPanel) return;
@@ -197,8 +230,9 @@ function createEntry(translate) {
         'aria-expanded': open,
         'aria-label': `${translate('openDetails')}: ${label}`,
         onClick: () => {
-          setOpen(!open);
-          if (!open) storeRef.current?.refresh({ sessionId, force: true });
+          const opening = !open;
+          setOpen(opening);
+          if (opening) storeRef.current?.refresh({ sessionId, force: true, refreshBalance: snapshot?.status !== 'ready' });
         },
       }, [
         h(Icon, { key: 'icon', className: 'dshco_icon' }),
@@ -259,7 +293,7 @@ export function apply(ctx) {
   }, 'cost-overview: styles');
 
   const translate = createTranslator(ctx);
-  const Entry = createEntry(translate);
+  const Entry = createEntry(ctx, translate);
 
   ctx.slots.inject('conversation.composer.dock', () => {
     if (slotOccupied(ctx, 'conversation.composer.dock', 'cost-overview')) {

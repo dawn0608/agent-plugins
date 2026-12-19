@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  createCostAccumulator,
   foldCost,
   isPeak,
   resolveModel,
@@ -283,4 +284,55 @@ test('does not bill web tools marked as failed on the durable result message', (
   ], table, toolPrices);
   assert.equal(result.toolRequests, 1);
   close(result.toolCost, 0.005);
+});
+
+test('bills assistant/attempt and compaction/summary with missing model as unknown instead of dropping usage', () => {
+  const attemptOnly = foldCost([{
+    type: 'assistant/attempt',
+    time: OFFPEAK,
+    data: { stream: [{ type: 'chunk', chunk: { type: 'usage', usage: usage() } }] },
+  }], table, toolPrices);
+  assert.equal(attemptOnly.calls, 1);
+  assert.equal(attemptOnly.pricingStatus, 'unpriced');
+  assert.equal(attemptOnly.total, null);
+  assert.equal(attemptOnly.models[0].key, 'unknown');
+
+  const mixed = foldCost([
+    message('deepseek-flash', usage()),
+    { type: 'compaction/summary', time: OFFPEAK, data: { usage: usage() } },
+  ], table, toolPrices);
+  assert.equal(mixed.calls, 2);
+  assert.equal(mixed.pricingStatus, 'partial');
+  assert.equal(mixed.total, null);
+  close(mixed.knownSubtotal, 5.02);
+  assert.equal(mixed.models.length, 2);
+  assert.equal(mixed.models[1].key, 'unknown');
+});
+
+test('ignores tool/call and tool/result events missing a callId', () => {
+  const result = foldCost([
+    { type: 'tool/call', time: OFFPEAK, data: { name: 'web_search', arguments: '{"queries":["a"]}' } },
+    { type: 'tool/result', time: OFFPEAK, data: { message: {} } },
+  ], table, toolPrices);
+  assert.equal(result.toolRequests, 0);
+  assert.equal(result.toolCost, 0);
+});
+
+test('incremental accumulator matches foldCost and supports re-pricing with updated tables', () => {
+  const events = [
+    header('deepseek-flash'),
+    message('deepseek-flash', usage(), OFFPEAK),
+    message('deepseek-v4.1-flash', usage(), PEAK),
+    toolCall('s1', 'web_search', '{"queries":["q1","q2"]}'),
+    toolResult('s1'),
+  ];
+  const acc = createCostAccumulator();
+  for (const event of events) acc.push(event);
+  assert.deepEqual(acc.finalize(table, toolPrices), foldCost(events, table, toolPrices));
+
+  const doubledTable = {
+    ...table,
+    'deepseek-flash': { label: 'DeepSeek-V4.1-Flash', hit: [0.04, 0.08], miss: [2, 4], output: [8, 16] },
+  };
+  close(acc.finalize(doubledTable, toolPrices).modelCost, (5.02 + 10.04) * 2);
 });

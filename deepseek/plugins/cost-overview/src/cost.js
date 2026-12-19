@@ -86,6 +86,187 @@ export function searchUnits(name, args) {
   return 1;
 }
 
+function emptyTokens() {
+  return { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+}
+
+/**
+ * Create an incremental, price-independent cost accumulator for one Session.
+ *
+ * Raw token buckets (off-peak vs peak) and web tool counts are folded once per
+ * event; `finalize(table, toolPrices)` prices those buckets against the latest
+ * official price table in O(distinct models) without re-scanning the log.
+ */
+export function createCostAccumulator() {
+  const rawModels = new Map();
+  const pendingCalls = new Map();
+  const toolCounts = { search: 0, fetch: 0 };
+  // The model a request series runs on: logged headers carry it, and a
+  // settled message refreshes it. Retired attempts have no route of their own.
+  let route;
+
+  const record = (modelId, usage, time) => {
+    if (usage === null || typeof usage !== 'object') return;
+    const rawKey = String(modelId || '');
+    const index = isPeak(time) ? 1 : 0;
+    let entry = rawModels.get(rawKey);
+    if (entry === undefined) {
+      entry = { modelId: rawKey, calls: 0, buckets: [emptyTokens(), emptyTokens()] };
+      rawModels.set(rawKey, entry);
+    }
+    entry.calls += 1;
+    const bucket = entry.buckets[index];
+    bucket.uncached += count(usage.inputTokens);
+    bucket.cacheRead += count(usage.cacheReadTokens);
+    bucket.cacheWrite += count(usage.cacheWriteTokens);
+    bucket.output += count(usage.outputTokens);
+  };
+
+  function push(event) {
+    if (event === null || typeof event !== 'object') return;
+
+    if (event.type === 'request/header') {
+      const config = event.data && event.data.header && event.data.header.config;
+      if (config && typeof config.model === 'string' && config.model !== '') {
+        route = { provider: String(config.provider || ''), model: config.model };
+      }
+      return;
+    }
+
+    if (event.type === 'tool/call') {
+      const data = event.data || {};
+      const name = data.name;
+      if (name !== 'web_search' && name !== 'web_fetch') return;
+      if (typeof data.callId !== 'string' || data.callId === '') return;
+      pendingCalls.set(data.callId, { name, units: searchUnits(name, data.arguments) });
+      return;
+    }
+
+    if (event.type === 'tool/result') {
+      const message = (event.data && event.data.message) || {};
+      if (typeof message.toolCallId !== 'string' || message.toolCallId === '') return;
+      const call = pendingCalls.get(message.toolCallId);
+      if (call === undefined) return;
+      pendingCalls.delete(message.toolCallId);
+      if (message.isError === true || event.data?.error) return;
+      if (call.name === 'web_fetch') toolCounts.fetch += call.units;
+      else toolCounts.search += call.units;
+      return;
+    }
+
+    // A retired attempt (retry, failure, interruption) is billed too, and its
+    // usage lives in the recorded stream rather than in a settled message.
+    if (event.type === 'assistant/attempt') {
+      const usage = streamUsage(event.data && event.data.stream);
+      if (usage !== undefined) record(route === undefined ? undefined : route.model, usage, event.time);
+      return;
+    }
+
+    // Compaction is a separate model call; its summary carries its own usage.
+    if (event.type === 'compaction/summary') {
+      const data = event.data || {};
+      if (data.usage !== undefined) {
+        const model = typeof data.model === 'string' && data.model !== '' ? data.model : undefined;
+        record(model, data.usage, event.time);
+      }
+      return;
+    }
+
+    if (event.type !== 'assistant/message') return;
+
+    const data = event.data || {};
+    const source = (data.message && data.message.source) || {};
+    const sourceModel = typeof source.model === 'string' && source.model !== '' ? source.model : undefined;
+    if (sourceModel !== undefined) {
+      route = { provider: String(source.provider || ''), model: sourceModel };
+    }
+    record(sourceModel !== undefined ? sourceModel : (route === undefined ? undefined : route.model), data.usage, event.time);
+  }
+
+  function finalize(table, toolPrices) {
+    if (table === null || typeof table !== 'object') {
+      throw new TypeError('cost-overview: a parsed price table is required');
+    }
+    const prices = toolPrices === null || typeof toolPrices !== 'object' ? {} : toolPrices;
+    const priceOf = name => {
+      const value = name === 'web_fetch' ? prices.fetch : prices.search;
+      return Number.isFinite(value) ? value : 0;
+    };
+
+    const models = new Map();
+    const unknownModels = new Set();
+    let modelCost = 0;
+    let calls = 0;
+    let pricedCalls = 0;
+
+    for (const rawEntry of rawModels.values()) {
+      const resolved = resolveModel(rawEntry.modelId, table);
+      if (resolved.unknown) unknownModels.add(rawEntry.modelId);
+
+      const off = rawEntry.buckets[0];
+      const peak = rawEntry.buckets[1];
+      const offpeakAmount = resolved.unknown ? null : (
+        off.uncached * resolved.miss[0]
+        + off.cacheRead * resolved.hit[0]
+        + off.cacheWrite * resolved.miss[0]
+        + off.output * resolved.output[0]
+      ) / 1e6;
+      const peakAmount = resolved.unknown ? null : (
+        peak.uncached * resolved.miss[1]
+        + peak.cacheRead * resolved.hit[1]
+        + peak.cacheWrite * resolved.miss[1]
+        + peak.output * resolved.output[1]
+      ) / 1e6;
+      const amount = resolved.unknown ? null : offpeakAmount + peakAmount;
+
+      if (amount !== null) {
+        modelCost += amount;
+        pricedCalls += rawEntry.calls;
+      }
+      calls += rawEntry.calls;
+
+      const entry = models.get(resolved.key) || {
+        key: resolved.key,
+        label: resolved.label,
+        prices: resolved.unknown ? null : { hit: resolved.hit, miss: resolved.miss, output: resolved.output },
+        calls: 0,
+        cost: resolved.unknown ? null : 0,
+        peakCost: resolved.unknown ? null : 0,
+        offpeakCost: resolved.unknown ? null : 0,
+        tokens: emptyTokens(),
+      };
+      entry.calls += rawEntry.calls;
+      if (amount !== null) {
+        entry.cost += amount;
+        entry.offpeakCost += offpeakAmount;
+        entry.peakCost += peakAmount;
+      }
+      entry.tokens.uncached += off.uncached + peak.uncached;
+      entry.tokens.cacheRead += off.cacheRead + peak.cacheRead;
+      entry.tokens.cacheWrite += off.cacheWrite + peak.cacheWrite;
+      entry.tokens.output += off.output + peak.output;
+      models.set(resolved.key, entry);
+    }
+
+    const toolRequests = toolCounts.search + toolCounts.fetch;
+    const toolCost = toolCounts.search * priceOf('web_search') + toolCounts.fetch * priceOf('web_fetch');
+
+    return {
+      pricingStatus: unknownModels.size === 0 ? 'complete' : pricedCalls > 0 || toolRequests > 0 ? 'partial' : 'unpriced',
+      total: unknownModels.size === 0 ? modelCost + toolCost : null,
+      knownSubtotal: modelCost + toolCost,
+      modelCost: unknownModels.size === 0 ? modelCost : null,
+      toolCost,
+      toolRequests,
+      calls,
+      models: [...models.values()],
+      unknownModels: [...unknownModels],
+    };
+  }
+
+  return { push, finalize };
+}
+
 /**
  * Price one Session from its durable log, one logged model call at a time.
  *
@@ -98,136 +279,9 @@ export function foldCost(events, table, toolPrices) {
   if (table === null || typeof table !== 'object') {
     throw new TypeError('cost-overview: a parsed price table is required');
   }
-  const prices = toolPrices === null || typeof toolPrices !== 'object' ? {} : toolPrices;
-  const priceOf = name => {
-    const value = name === 'web_fetch' ? prices.fetch : prices.search;
-    return Number.isFinite(value) ? value : 0;
-  };
-
-  const models = new Map();
-  const pendingCalls = new Map();
-  const unknownModels = new Set();
-  let modelCost = 0;
-  let toolCost = 0;
-  let toolRequests = 0;
-  let calls = 0;
-  let pricedCalls = 0;
-
-  /** Price one provider-reported call and fold it into the Session totals. */
-  const bill = (modelId, usage, time) => {
-    if (usage === null || typeof usage !== 'object') return;
-    const resolved = resolveModel(modelId, table);
-    if (resolved.unknown) unknownModels.add(String(modelId || ''));
-
-    const peak = isPeak(time);
-    const index = peak ? 1 : 0;
-    const uncached = count(usage.inputTokens);
-    const cacheRead = count(usage.cacheReadTokens);
-    const cacheWrite = count(usage.cacheWriteTokens);
-    const output = count(usage.outputTokens);
-    const amount = resolved.unknown ? null : (uncached * resolved.miss[index]
-      + cacheRead * resolved.hit[index]
-      + cacheWrite * resolved.miss[index]
-      + output * resolved.output[index]) / 1e6;
-
-    if (amount !== null) { modelCost += amount; pricedCalls += 1; }
-    calls += 1;
-    const entry = models.get(resolved.key) || {
-      key: resolved.key,
-      label: resolved.label,
-      prices: resolved.unknown ? null : { hit: resolved.hit, miss: resolved.miss, output: resolved.output },
-      calls: 0,
-      cost: resolved.unknown ? null : 0,
-      peakCost: resolved.unknown ? null : 0,
-      offpeakCost: resolved.unknown ? null : 0,
-      tokens: { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
-    };
-    entry.calls += 1;
-    if (amount !== null) {
-      entry.cost += amount;
-      if (peak) entry.peakCost += amount;
-      else entry.offpeakCost += amount;
-    }
-    entry.tokens.uncached += uncached;
-    entry.tokens.cacheRead += cacheRead;
-    entry.tokens.cacheWrite += cacheWrite;
-    entry.tokens.output += output;
-    models.set(resolved.key, entry);
-  };
-
-  // The model a request series runs on: logged headers carry it, and a
-  // settled message refreshes it. Retired attempts have no route of their own.
-  let route;
-
-  for (const event of events) {
-    if (event === null || typeof event !== 'object') continue;
-
-    if (event.type === 'request/header') {
-      const config = event.data && event.data.header && event.data.header.config;
-      if (config && typeof config.model === 'string' && config.model !== '') {
-        route = { provider: String(config.provider || ''), model: config.model };
-      }
-      continue;
-    }
-
-    if (event.type === 'tool/call') {
-      const data = event.data || {};
-      const name = data.name;
-      if (name !== 'web_search' && name !== 'web_fetch') continue;
-      pendingCalls.set(data.callId, { name, units: searchUnits(name, data.arguments) });
-      continue;
-    }
-
-    if (event.type === 'tool/result') {
-      const message = (event.data && event.data.message) || {};
-      const call = pendingCalls.get(message.toolCallId);
-      if (call === undefined) continue;
-      pendingCalls.delete(message.toolCallId);
-      if (message.isError === true || event.data?.error) continue;
-      toolRequests += call.units;
-      toolCost += call.units * priceOf(call.name);
-      continue;
-    }
-
-    // A retired attempt (retry, failure, interruption) is billed too, and its
-    // usage lives in the recorded stream rather than in a settled message.
-    if (event.type === 'assistant/attempt') {
-      const usage = streamUsage(event.data && event.data.stream);
-      if (usage !== undefined && route !== undefined) bill(route.model, usage, event.time);
-      continue;
-    }
-
-    // Compaction is a separate model call; its summary carries its own usage.
-    if (event.type === 'compaction/summary') {
-      const data = event.data || {};
-      if (data.usage !== undefined && typeof data.model === 'string' && data.model !== '') {
-        bill(data.model, data.usage, event.time);
-      }
-      continue;
-    }
-
-    if (event.type !== 'assistant/message') continue;
-
-    const data = event.data || {};
-    const source = (data.message && data.message.source) || {};
-    const sourceModel = typeof source.model === 'string' && source.model !== '' ? source.model : undefined;
-    if (sourceModel !== undefined) {
-      route = { provider: String(source.provider || ''), model: sourceModel };
-    }
-    bill(sourceModel !== undefined ? sourceModel : (route === undefined ? undefined : route.model), data.usage, event.time);
-  }
-
-  return {
-    pricingStatus: unknownModels.size === 0 ? 'complete' : pricedCalls > 0 || toolRequests > 0 ? 'partial' : 'unpriced',
-    total: unknownModels.size === 0 ? modelCost + toolCost : null,
-    knownSubtotal: modelCost + toolCost,
-    modelCost: unknownModels.size === 0 ? modelCost : null,
-    toolCost,
-    toolRequests,
-    calls,
-    models: [...models.values()],
-    unknownModels: [...unknownModels],
-  };
+  const accumulator = createCostAccumulator();
+  for (const event of events) accumulator.push(event);
+  return accumulator.finalize(table, toolPrices);
 }
 
 function count(value) {

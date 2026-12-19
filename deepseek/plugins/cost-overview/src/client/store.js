@@ -4,16 +4,28 @@ const REQUEST_TIMEOUT_MS = 9000;
 const REFRESH_MIN_MS = 500;
 
 export function walletTotal(wallet) {
-  if (Number.isFinite(wallet.total) && wallet.total > 0) return wallet.total;
+  if (Number.isFinite(wallet.total) && wallet.total !== 0) return wallet.total;
   return (Number(wallet.toppedUp) || 0) + (Number(wallet.granted) || 0);
+}
+
+/** Prefer CNY when non-zero, else the first non-zero wallet, else CNY or first. */
+export function primaryWallet(wallets) {
+  if (!Array.isArray(wallets) || wallets.length === 0) return undefined;
+  const cny = wallets.find(wallet => wallet?.currency === 'CNY');
+  if (cny && walletTotal(cny) !== 0) return cny;
+  const nonZero = wallets.find(wallet => wallet && walletTotal(wallet) !== 0);
+  return nonZero ?? cny ?? wallets[0];
 }
 
 function unavailable(reason, cost, pricing) {
   return { status: 'unavailable', wallets: [], reason, cost, pricing };
 }
 
-async function readState(sessionId, signal) {
-  const query = sessionId === undefined ? '' : `?session=${encodeURIComponent(String(sessionId))}`;
+async function readState(sessionId, signal, refreshBalance = false) {
+  const parts = [];
+  if (sessionId !== undefined) parts.push(`session=${encodeURIComponent(String(sessionId))}`);
+  if (refreshBalance) parts.push('refresh=1');
+  const query = parts.length > 0 ? `?${parts.join('&')}` : '';
   const response = await fetch(STATE_URL + query, {
     cache: 'no-store',
     credentials: 'same-origin',
@@ -57,12 +69,13 @@ export function createBalanceStore() {
     previous?.controller.abort();
   }
 
-  function refresh({ sessionId, force = false } = {}) {
+  function refresh({ sessionId, force = false, refreshBalance = false } = {}) {
     if (disposed) return;
     const switched = snapshot.sessionId !== sessionId;
     if (switched) cancel();
     if (pending) {
       pending.trailing = true;
+      if (refreshBalance) pending.trailingRefreshBalance = true;
       return pending.promise;
     }
 
@@ -73,7 +86,7 @@ export function createBalanceStore() {
 
     const controller = new AbortController();
     const { signal } = controller;
-    const request = { generation: ++generation, controller, trailing: false };
+    const request = { generation: ++generation, controller, trailing: false, trailingRefreshBalance: false };
     pending = request;
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     // A carrier may finish late or ignore AbortSignal. End the read on abort anyway.
@@ -83,13 +96,13 @@ export function createBalanceStore() {
     const emit = next => {
       if (request.generation === generation) publish({ ...next, sessionId, at: Date.now() });
     };
-    request.promise = Promise.race([aborted, readState(sessionId, signal)])
+    request.promise = Promise.race([aborted, readState(sessionId, signal, refreshBalance)])
       .then(emit, () => emit(unavailable(signal.aborted ? 'timeout' : 'network')))
       .finally(() => {
         clearTimeout(timer);
         if (request.generation !== generation) return;
         pending = undefined;
-        if (request.trailing) refresh({ sessionId, force: true });
+        if (request.trailing) refresh({ sessionId, force: true, refreshBalance: request.trailingRefreshBalance });
       });
     if (loading) publish({ sessionId, status: 'loading', wallets: [], at: 0 });
     return request.promise;

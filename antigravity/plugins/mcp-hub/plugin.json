@@ -2,8 +2,9 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "mcp-hub",
   "displayName": "MCP Hub",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Antigravity CLI 通用 MCP 集合插件，统一打包并随插件启停维护常用 MCP 服务。",
+  "logo": "assets/mcp-hub.svg",
   "author": {
     "name": "Dawn"
   },

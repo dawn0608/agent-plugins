@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 const SITE = {
   plugin: 'status-bar',
-  component: 'SessionMode',
+  component: 'SessionMode' as const,
   props: { modes: [] as string[] },
   surface: 'terminal' as const,
   viewport: { columns: 120, rows: 40 },
@@ -39,7 +39,7 @@ function countInvalidations(on: any) {
   }
 }
 
-const MESSAGE = { role: 'user', text: 'summary', toolUses: [] }
+const MESSAGE = { role: 'user' as const, text: 'summary', toolUses: [] }
 
 test('session.compact hides the old figure as it starts and redraws when it ends', async ($, on) => {
   on('session.compact', () => ({ messages: [MESSAGE] }))
@@ -130,7 +130,8 @@ test('turn.complete invalidates after a main-loop reply', async ($, on) => {
     answer: 'ok',
     durationMs: 1,
     isAborted: false,
-    usage: null,
+    reason: 'answer',
+    usage: undefined,
   })
   expect(calls.count()).toBe(1)
 })
@@ -139,32 +140,38 @@ test('each main-loop step redraws after its response for the fresh context', asy
   stubTurnStep(on)
   const calls = countInvalidations(on)
 
-  await drain($.turn.step({
-    turnId: 't',
-    index: 0,
-    model: 'model-a',
-    effort: 'high',
-    messageCount: 1,
-  }))
+  await drain(
+    $.turn.step({
+      turnId: 't',
+      index: 0,
+      model: 'model-a',
+      effort: 'high',
+      messageCount: 1,
+    }),
+  )
   calls.reset()
 
-  await drain($.turn.step({
-    turnId: 't',
-    index: 0,
-    model: 'model-a',
-    effort: 'high',
-    messageCount: 1,
-  }))
+  await drain(
+    $.turn.step({
+      turnId: 't',
+      index: 0,
+      model: 'model-a',
+      effort: 'high',
+      messageCount: 1,
+    }),
+  )
   expect(calls.count()).toBe(1)
 
   calls.reset()
-  await drain($.turn.step({
-    turnId: 't',
-    index: 0,
-    model: 'model-b',
-    effort: 'high',
-    messageCount: 1,
-  }))
+  await drain(
+    $.turn.step({
+      turnId: 't',
+      index: 0,
+      model: 'model-b',
+      effort: 'high',
+      messageCount: 1,
+    }),
+  )
   expect(calls.count()).toBe(1)
 })
 
@@ -172,19 +179,21 @@ test('a subagent step never redraws the footer', async ($, on) => {
   stubTurnStep(on)
   const calls = countInvalidations(on)
 
-  await drain($.turn.step({
-    turnId: 't',
-    index: 0,
-    model: 'm',
-    effort: 'high',
-    messageCount: 1,
-    agentId: 'sub-1',
-  }))
+  await drain(
+    $.turn.step({
+      turnId: 't',
+      index: 0,
+      model: 'm',
+      effort: 'high',
+      messageCount: 1,
+      agentId: 'sub-1',
+    }),
+  )
   expect(calls.count()).toBe(0)
 })
 
 test('classic.PostModelSwitch invalidates the footer at once', async ($, on) => {
-  on('classic.PostModelSwitch', () => ({ value: {} }))
+  on('classic.PostModelSwitch', () => ({}))
   const calls = countInvalidations(on)
 
   await $.classic.PostModelSwitch({
@@ -196,6 +205,7 @@ test('classic.PostModelSwitch invalidates the footer at once', async ($, on) => 
     prompt_cache_warm: false,
     cache_ttl: '5m',
     estimated_cache_write_usd: 0,
+    pricing: 'catalog',
   })
   expect(calls.count()).toBe(1)
 })
@@ -255,20 +265,20 @@ test('quota signals redraw once and polling recovers a missed window update', as
   await clock.advance(1000)
   calls.reset()
 
-  rateLimits[0].percentUsed = 12
+  rateLimits[0]!.percentUsed = 12
   await $.session.measure({ context, rateLimits, changed: ['rateLimits'] })
   expect(calls.count()).toBe(1)
   await clock.advance(1000)
   expect(calls.count()).toBe(1)
 
-  rateLimits[0].percentUsed = 32
+  rateLimits[0]!.percentUsed = 32
   await clock.advance(1000)
   expect(calls.count()).toBe(2)
   await ui.unmount()
 })
 
 test('classic.CwdChanged invalidates the footer at once', async ($, on) => {
-  on('classic.CwdChanged', () => ({ value: {} }))
+  on('classic.CwdChanged', () => ({}))
   const calls = countInvalidations(on)
 
   await $.classic.CwdChanged({ old_cwd: '/one', new_cwd: '/two' })

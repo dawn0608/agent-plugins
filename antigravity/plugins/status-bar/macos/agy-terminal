@@ -10,12 +10,15 @@ fi
 is_interactive() {
     while (( $# )); do
         case "$1" in
-            -p|-p=*|-print|-print=*|--print|--print=*|-prompt|-prompt=*|--prompt|--prompt=*|--output-format|--output-format=*|--input-format|--input-format=*|--json-schema|--json-schema=*|--print-timeout|--print-timeout=*|-h|-help|--help|-v|--version|-version|help) return 1 ;;
-            --conversation|--resume|-r|--project|--model|--agent|--mode|--effort|--settings|--add-dir|--log-file|-i|--prompt-interactive)
+            -p|-p=*|-print|-print=*|--print|--print=*|-prompt|-prompt=*|--prompt|--prompt=*|-output-format|-output-format=*|--output-format|--output-format=*|-input-format|-input-format=*|--input-format|--input-format=*|-json-schema|-json-schema=*|--json-schema|--json-schema=*|-print-timeout|-print-timeout=*|--print-timeout|--print-timeout=*|-hub|-hub=*|--hub|--hub=*|-hub-port|-hub-port=*|--hub-port|--hub-port=*|-h|-help|--help|-v|--version|-version|help) return 1 ;;
+            --conversation|-conversation|--resume|-resume|-r|--project|-project|--model|-model|--agent|-agent|--mode|-mode|--effort|-effort|--settings|-settings|--add-dir|-add-dir|--log-file|-log-file|-i|--prompt-interactive|-prompt-interactive)
                 (( $# >= 2 )) || return 1
                 shift 2
                 continue ;;
-            acp|agentapi|agent|agents|changelog|conversations|install|mcp|mic-serve|models|plugin|plugins|remote-control|update|usage) return 1 ;;
+            --conversation=*|-conversation=*|--resume=*|-resume=*|-r=*|--project=*|-project=*|--model=*|-model=*|--agent=*|-agent=*|--mode=*|-mode=*|--effort=*|-effort=*|--settings=*|-settings=*|--add-dir=*|-add-dir=*|--log-file=*|-log-file=*|-i=*|--prompt-interactive=*|-prompt-interactive=*)
+                shift
+                continue ;;
+            acp|agentapi|agent|agents|changelog|conversations|install|login|logout|mcp|mic-serve|models|plugin|plugins|remote-control|server|update|usage) return 1 ;;
         esac
         shift
     done
@@ -31,12 +34,17 @@ export AGY_STATUS_BAR_TMUX="$tmux_bin"
 export AGY_STATUS_BAR_FILE="$session_dir/footer"
 export AGY_STATUS_BAR_RENDERER="$config_dir/render"
 export AGY_STATUS_BAR_REFRESH=1
+cleaned=0
 cleanup() {
+    (( cleaned )) && return
+    cleaned=1
     if [[ -n ${AGY_STATUS_BAR_SOCKET:-} ]]; then "$tmux_bin" -S "$AGY_STATUS_BAR_SOCKET" kill-server >/dev/null 2>&1 || :; fi
-    rm -f "$session_dir/status" "$AGY_STATUS_BAR_FILE" "$session_dir"/footer.tmp.* "$session_dir"/footer.quota{,.lock,.tmp.*} "$session_dir"/footer.renewed{,.tmp.*} "$session_dir"/footer.session{,.tmp.*} "$session_dir/socket"
+    rm -f "$session_dir/status" "$AGY_STATUS_BAR_FILE" "$session_dir"/footer.tmp.* "$session_dir"/footer.quota{,.lock,.lock.reclaim,.tmp.*} "$session_dir"/footer.renewed{,.tmp.*} "$session_dir"/footer.session{,.tmp.*} "$session_dir/socket"
     rmdir "$session_dir" 2>/dev/null || rm -rf "$session_dir"
 }
 trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 143' TERM
 if [[ -z $tmux_bin || -n ${TMUX:-} ]]; then
     "$config_dir/copy-notice" "$agy_bin" "$@"
     exit $?

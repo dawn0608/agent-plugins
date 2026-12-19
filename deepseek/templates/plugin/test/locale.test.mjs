@@ -20,13 +20,18 @@ test('client zh/en dictionaries expose identical key sets', () => {
   }
 });
 
-test('locale metadata carries a title and description in both languages', () => {
-  for (const language of ['en', 'zh']) {
+test('locale metadata carries a title, description and packaged detail in both languages', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  for (const [language, detail] of [['en', 'README.md'], ['zh', 'README.zh.md']]) {
     const meta = readLocale(language).meta;
     assert.equal(typeof meta?.title, 'string', `${language} meta.title`);
     assert.equal(typeof meta?.description, 'string', `${language} meta.description`);
     assert.notEqual(meta.title.trim(), '');
     assert.notEqual(meta.description.trim(), '');
+    assert.equal(meta.detail, detail);
+    assert.ok(pkg.files.includes(detail));
+    const readme = readFileSync(new URL(`../${detail}`, import.meta.url), 'utf8');
+    assert.equal(readme.split('\n', 1)[0], `# ${meta.title}`);
   }
 });
 

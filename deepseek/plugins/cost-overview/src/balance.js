@@ -19,11 +19,27 @@
 export function normalizeBase(value, fallback) {
   let base = String(value || fallback).trim().replace(/\/+$/, '');
   for (;;) {
-    const next = base.replace(/\/(?:anthropic|v1)$/i, '');
+    const next = base.replace(/\/+(?:anthropic|v1)\/*$/i, '');
     if (next === base) break;
     base = next;
   }
   return base === '' ? fallback : base;
+}
+
+/**
+ * Validate that a configured endpoint uses HTTP or HTTPS before issuing requests.
+ *
+ * @param value - normalized base URL.
+ * @returns whether the URL is an HTTP(S) origin/base URL.
+ */
+export function isHttpUrl(value) {
+  if (typeof value !== 'string' || value === '') return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
 }
 
 /**

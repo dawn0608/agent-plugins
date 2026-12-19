@@ -27,11 +27,11 @@ jobs:
           node-version: 24
       - name: Install Claude CLI
         shell: bash
-        run: npm install -g @anthropic-ai/claude-code@2.1.332
-      - run: claude plugin validate .
-      - run: claude plugin validate claude/plugins/status-bar
-      - run: claude plugin validate claude/plugins/desktop-notify
-      - run: claude plugin validate claude/plugins/mcp-hub
+        run: npm install -g @anthropic-ai/claude-code@2.1.352
+      - run: claude plugin validate --strict .
+      - run: claude plugin validate --strict claude/plugins/status-bar
+      - run: claude plugin validate --strict claude/plugins/desktop-notify
+      - run: claude plugin validate --strict claude/plugins/mcp-hub
       - run: claude plugin test claude/plugins/status-bar
       - run: node --test claude/plugins/desktop-notify/test/notice.test.mjs
       - run: node --test claude/plugins/mcp-hub/test/mcp-hub.test.mjs

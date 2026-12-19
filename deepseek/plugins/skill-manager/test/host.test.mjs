@@ -242,3 +242,60 @@ test('Windows device paths and case preserve detail identity without filesystem 
   assert.equal(skillId(skill), skillId({ ...skill, description: 'updated' }));
   assert.notEqual(skillId(skill), skillId({ ...skill, source: 'project-agents' }));
 });
+
+test('resolves provenance for symlinked skills inside ~/.agents/skills and supports repository on self skills', async t => {
+  const entries = [];
+  let loaded;
+  const { base, agentsHome, request } = await host(t, {
+    async snapshot() { return { skills: entries, complete: true }; },
+    async get() { return loaded; },
+  });
+  const root = join(agentsHome, 'skills');
+  const externalDir = join(base, 'dotfiles', 'my-skill');
+  const targetFile = join(externalDir, 'SKILL.md');
+  await mkdir(root, { recursive: true });
+  await mkdir(externalDir, { recursive: true });
+  await writeFile(targetFile, skillText);
+  await symlink(externalDir, join(root, 'my-skill'));
+
+  const repository = 'https://github.com/dawn0608/my-skills';
+  await writeFile(join(root, '.provenance.json'), JSON.stringify({
+    'my-skill/SKILL.md': { origin: 'self', repository },
+  }));
+
+  const resolvedTarget = await realpath(targetFile);
+  const entry = { name: 'my-skill', description: 'Symlinked self skill', source: 'user-agents', path: resolvedTarget };
+  entries.push(entry);
+  loaded = { ...entry, content: '# Symlinked' };
+
+  const [row] = (await request({ action: 'list' })).skills;
+  assert.equal(row.origin, 'self');
+  assert.equal(row.repository, repository);
+  assert.deepEqual(await request({ action: 'detail', id: row.id }), {
+    body: '# Symlinked',
+    origin: 'self',
+    repository,
+  });
+});
+
+test('trims whitespace in DSH_AGENTS_HOME including tilde paths', async () => {
+  const { resolveAgentsHome } = await import('../src/index.js');
+  assert.equal(resolveAgentsHome('   ', '/home/tester'), '/home/tester/.agents');
+  assert.equal(resolveAgentsHome('  ~  ', '/home/tester'), '/home/tester');
+  assert.equal(resolveAgentsHome('  ~/custom-agents  ', '/home/tester'), '/home/tester/custom-agents');
+  assert.equal(resolveAgentsHome('  /opt/agents  ', '/home/tester'), '/opt/agents');
+});
+
+test('maps skills.get failures and aborted requests cleanly to unavailable (503) instead of internal (500)', async t => {
+  const entry = { name: 'sample', description: 'Desc', source: 'bundled' };
+  const { request } = await host(t, {
+    async snapshot() { return { skills: [entry], complete: true }; },
+    async get() { throw new Error('disk failure'); },
+  });
+  const [{ id }] = (await request({ action: 'list' })).skills;
+  await rejectsCode(request({ action: 'detail', id }), 'unavailable');
+
+  const controller = new AbortController();
+  controller.abort(new Error('cancelled'));
+  await rejectsCode(request({ action: 'list' }, controller.signal), 'unavailable');
+});

@@ -22,7 +22,7 @@ claude plugin marketplace add dawn0608/agent-plugins --sparse .claude-plugin cla
 claude plugin install desktop-notify@dawn-plugins
 ```
 
-2. 初始化本机原生通知助手（macOS 编译 ~50 KB `Claude Code.app` 到插件数据目录；Windows 注册 Toast AUMID 与图标）：
+2. 初始化本机原生通知助手（macOS 构建原生 `Claude Code.app` 到插件数据目录；Windows 注册 Toast AUMID 与图标）：
 
 ```bash
 node scripts/setup.mjs

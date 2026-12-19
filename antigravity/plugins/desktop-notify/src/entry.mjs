@@ -1,6 +1,9 @@
 import fs from "node:fs";
-import { notification, deliver } from "./notice.mjs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { defaultDataDir, deliver, notification } from "./notice.mjs";
 
+const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const preview = process.argv.includes("--preview");
 let event = {};
 let notice = null;
@@ -8,13 +11,16 @@ let notice = null;
 try {
   const raw = fs.readFileSync(0, "utf8").replace(/^\uFEFF/, "").trim();
   event = raw ? JSON.parse(raw) : {};
-  if (
-    preview ||
-    (process.env.AGY_SUPPRESS_NOTIFICATIONS !== "1" &&
-      process.env.KIMI_AUTO_SUPPRESS_NOTIFICATIONS !== "1")
-  ) {
+  if (preview || process.env.AGY_SUPPRESS_NOTIFICATIONS !== "1") {
     notice = await notification(event);
-    if (notice && !preview) deliver(notice);
+    if (notice && !preview) {
+      const dataDir = defaultDataDir();
+      if (!deliver(notice, dataDir) && (process.platform === "darwin" || process.platform === "win32")) {
+        console.error(
+          `Antigravity 通知助手未初始化，请运行：node "${path.join(pluginRoot, "scripts", "setup.mjs")}" --data-dir "${dataDir}"`,
+        );
+      }
+    }
   }
 } catch (error) {
   if (preview) {

@@ -36,7 +36,7 @@ The host reads model prices from the official page. It refreshes a successful ta
 
 ## Requirements and limitations
 
-- DSH `>=0.2.2-rc.1 <0.3.0` and Node.js 24 or later for local development.
+- DSH `>=0.2.2-rc.1 <0.4.0` and Node.js 24 or later for local development.
 - The event timestamp may land in a different price window from the provider's request time. Weekday statutory holidays use the normal weekday rates.
 - Title generation, child sessions, and Messages API web search are excluded. The web tool reports one result per call, so a Search call reported as failed contributes zero requests, even if some queries succeeded upstream.
 - Session history outside the live host may be unavailable. Balance requires an API key route. A session using DeepSeek account sign-in may show a missing API key.

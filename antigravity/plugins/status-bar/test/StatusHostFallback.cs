@@ -19,7 +19,10 @@ class StatusHostFallback {
         var first = Callback(host, payload);
         if (first.Code != 0) throw new Exception("first callback exit " + first.Code + ": " + first.Err);
         if (!first.Out.EndsWith("⠀")) throw new Exception("missing owner marker");
-        string line = first.Out.Substring(0, first.Out.Length - 1);
+        string line = first.Out;
+        var emptyStdin = Callback(host, "   ");
+        if (emptyStdin.Code != 0) throw new Exception("empty stdin exit " + emptyStdin.Code + ": " + emptyStdin.Err);
+        if (emptyStdin.Out != line) throw new Exception("empty stdin fallback mismatch: [" + emptyStdin.Out + "] vs [" + line + "]");
         File.WriteAllText(script, "setTimeout(() => {}, 30000);\n");
         var hung = Callback(host, payload);
         if (hung.Code != 0) throw new Exception("hung renderer exit " + hung.Code + ": " + hung.Err);

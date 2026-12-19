@@ -134,3 +134,26 @@ test('does not mistake a similarly named model column for a supported price row'
   for (const index of [2, 4, 6]) rows[index][1] = '200元';
   assert.deepEqual(parsePricing(html(rows)).table, expectedTable);
 });
+
+test('ignores an added free or flat-rate model column without breaking Flash or Pro', () => {
+  const withFreeAndFlat = [
+    ['模型', 'deepseek-flash', 'deepseek-free-exp', 'deepseek-v4-pro', 'deepseek-flat'],
+    ['价格 (2)', '百万tokens输入 （缓存命中）', '空闲时段', '0.02元', '免费', '0.15元', '1元'],
+    ['高峰时段', '0.04元', '免费', '0.30元', '1元'],
+    ['百万tokens输入 （缓存未命中）', '空闲时段', '1元', '免费', '4.5元', '2元'],
+    ['高峰时段', '2元', '免费', '9.0元', '2元'],
+    ['百万tokens输出', '空闲时段', '4元', '免费', '13.5元', '3元'],
+    ['高峰时段', '8元', '免费', '27.0元', '3元'],
+  ];
+  const parsed = parsePricing(html([...withFreeAndFlat, ...toolRows]));
+  assert.deepEqual(parsed.table, expectedTable);
+});
+
+test('reads combined Search and Fetch rows as well as out-of-range numeric entities safely', () => {
+  const combined = [
+    ['Search / Fetch &#999999999; &#x110000;', '每 1,000 次成功请求', '4元'],
+    ['Fetch', '每 1,000 次成功请求', '2元'],
+  ];
+  const parsed = parsePricing(html([...officialRows, ...combined]));
+  assert.deepEqual(parsed.toolPrices, { search: 0.004, fetch: 0.002 });
+});

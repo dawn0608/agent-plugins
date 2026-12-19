@@ -1,6 +1,25 @@
 import { watchRefresh } from '../../../../src/client/refresh.js';
 import { request, SkillError } from './api.js';
 
+function sameSkill(a, b) {
+  return a === b || (a != null && b != null
+    && a.id === b.id
+    && a.name === b.name
+    && a.description === b.description
+    && a.source === b.source
+    && a.origin === b.origin
+    && a.repository === b.repository);
+}
+
+function sameSkills(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    if (!sameSkill(a[index], b[index])) return false;
+  }
+  return true;
+}
+
 export function createCatalog(send = request) {
   const listeners = new Set();
   let snapshot = {
@@ -13,7 +32,10 @@ export function createCatalog(send = request) {
   let hasCompleteCatalog = false;
 
   function publish(patch) {
-    snapshot = { ...snapshot, ...patch };
+    const nextSkills = Object.hasOwn(patch, 'skills') ? patch.skills : snapshot.skills;
+    const nextError = Object.hasOwn(patch, 'listError') ? patch.listError : snapshot.listError;
+    if (nextError === snapshot.listError && sameSkills(nextSkills, snapshot.skills)) return;
+    snapshot = { skills: nextSkills, listError: nextError };
     for (const listener of listeners) listener();
   }
 

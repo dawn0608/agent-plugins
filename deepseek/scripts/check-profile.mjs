@@ -15,6 +15,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
 
 const arg = process.argv[2];
 if (arg === undefined && !process.env.DSH_PROFILE_DIR) {
@@ -31,31 +32,25 @@ if (!existsSync(join(profileDir, 'package.json')) || !existsSync(nodeModules)) {
 }
 
 /**
- * Read the ids of top-level `- insert:` rows in a Loader patch.
- * The patch is user-authored YAML; only the simple id lines this check needs
- * are read, so `!!js`, config blocks, and comments stay untouched.
+ * Read the ids of top-level `- insert:` rows in a Loader patch using YAML AST
+ * inspection so key order (`name` before `id`) and custom tags (`!!js/*`) are
+ * handled without evaluating JS tags.
  */
 function parseInsertIds(patch) {
+  const doc = parseDocument(String(patch), { logLevel: 'silent' });
   const ids = [];
-  let inInsert = false;
-  let insertIndent = -1;
-  for (const line of String(patch).split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed === '' || trimmed.startsWith('#')) continue;
-    const indent = line.length - line.trimStart().length;
-    if (!inInsert) {
-      if (/^(?:-\s*)?insert:\s*$/.test(trimmed)) {
-        inInsert = true;
-        insertIndent = indent;
+  const blocks = isSeq(doc.contents) ? doc.contents.items : isMap(doc.contents) ? [doc.contents] : [];
+  for (const block of blocks) {
+    if (!isMap(block)) continue;
+    const insert = block.get('insert', true);
+    if (!isSeq(insert)) continue;
+    for (const row of insert.items) {
+      if (!isMap(row)) continue;
+      const id = row.get('id', true);
+      if (isScalar(id) && typeof id.value === 'string' && id.value !== '') {
+        ids.push(id.value);
       }
-      continue;
     }
-    if (indent <= insertIndent) {
-      inInsert = false;
-      continue;
-    }
-    const match = /^-\s*id:\s*['"]?([^'"\s]+)/.exec(trimmed);
-    if (match) ids.push(match[1]);
   }
   return ids;
 }

@@ -19,10 +19,6 @@ const controls = {
   Input: ({ icon, ...props }) => React.createElement(React.Fragment, null, icon, React.createElement('input', props)),
   SearchIcon: () => null,
   SkillEmblem: () => null,
-  StateDot: () => null,
-  Switch: ({ checked, label, disabled }) => React.createElement('button', {
-    type: 'button', role: 'switch', 'aria-label': label, 'aria-checked': checked, disabled,
-  }),
   Tag: ({ children }) => React.createElement('span', null, children),
 };
 
@@ -113,4 +109,55 @@ test('opening a read-only detail keeps preview, attribution and return focus wit
   assert.equal(document.activeElement, document.querySelector('[data-skill-id="harness"]'));
   assert.equal(document.querySelector('.dshskill_page').scrollTop, 120);
   assert.deepEqual(calls, [{ action: 'detail', id: 'harness' }]);
+});
+
+test('self skills display validated HTTPS repository links immediately without flicker and ignore unsafe URLs', async t => {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'https://example.com' });
+  const values = { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = new Map(Object.keys(values).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const [key, value] of Object.entries(values)) Object.defineProperty(globalThis, key, { configurable: true, value });
+  const root = createRoot(document.getElementById('root'));
+  t.after(async () => {
+    await React.act(() => root.unmount());
+    dom.window.close();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
+  let resolveDetail;
+  t.mock.method(globalThis, 'fetch', () => new Promise(resolve => { resolveDetail = resolve; }));
+  const selfSkill = {
+    id: 'self-repo', name: 'my-skill', description: 'Self skill', source: 'user-agents',
+    origin: 'self', repository: 'https://github.com/dawn0608/my-skill',
+  };
+  const unsafeSkill = {
+    id: 'unsafe-repo', name: 'unsafe-skill', description: 'Unsafe', source: 'user-agents',
+    origin: 'self', repository: 'javascript:alert(1)',
+  };
+  const snapshot = { skills: [selfSkill, unsafeSkill], listError: null };
+  const store = { subscribe: () => () => {}, getSnapshot: () => snapshot, start() {}, stop() {} };
+  const locale = {
+    bind: () => (key, params) => translateFrom(DICTS.en, key, params),
+    subscribe: () => () => {}, getSnapshot: () => ({ active: 'en', revision: 1 }),
+  };
+  const Page = createPage(locale, { ...controls, SkillDocument: ({ preview }) => React.createElement('article', null, preview?.body ?? 'loading') }, () => store);
+  await React.act(() => root.render(React.createElement(Page)));
+
+  // Before detail resolves, repository link already renders from skill.repository (no tag-to-link flicker).
+  await React.act(() => document.querySelector('[data-skill-id="self-repo"]').click());
+  let link = document.querySelector('a');
+  assert.equal(link?.href, 'https://github.com/dawn0608/my-skill');
+  assert.equal(link?.textContent, 'dawn0608/my-skill↗');
+  await React.act(async () => {
+    resolveDetail(Response.json({ ok: true, value: { body: '# Mine', origin: 'self', repository: 'https://github.com/dawn0608/my-skill' } }));
+  });
+  assert.equal(document.querySelector('article').textContent, '# Mine');
+  assert.equal(document.querySelector('a')?.href, 'https://github.com/dawn0608/my-skill');
+
+  // Return and open unsafeSkill: client rejects javascript: URL and shows origin tag instead.
+  await React.act(() => document.querySelector('[aria-label="Back to Skills"]').click());
+  await React.act(() => document.querySelector('[data-skill-id="unsafe-repo"]').click());
+  assert.equal(document.querySelector('a'), null);
+  assert.match(document.body.textContent, /Self-authored/);
 });

@@ -13,13 +13,16 @@ export function plain(value) {
     .replace(/(?<![\w\x60])__(\S(?:.*?\S)?)__(?![\w\x60])/g, "$1")
     .replace(/(\x60+)(.+?)\1/g, "$2")
     .replace(/\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{12,}/g, "[已隐藏]")
+    .replace(/\bAIza[0-9A-Za-z_-]{35}/g, "[已隐藏]")
+    .replace(/\bAKIA[0-9A-Z]{16}/g, "[已隐藏]")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[已隐藏]")
     .replace(/\b(Bearer)\s+[\w.+/=-]{12,}/gi, "$1 [已隐藏]")
     .replace(
       /([?&](?:access_token|api[_-]?key|token|signature|x-amz-signature)=)[^&#\s]+/gi,
       "$1[已隐藏]",
     )
     .replace(
-      /(["']?(?:x-api-key|api[_-]?key|access_token|client_secret)["']?\s*[:=]\s*["']?)[^"'\s&,;}。；，！？]+/gi,
+      /(["']?(?:x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|password)["']?\s*[:=]\s*["']?)[^"'\s&,;}。；，！？]+/gi,
       "$1[已隐藏]",
     )
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
@@ -46,6 +49,12 @@ function questionBody(questions) {
   return `需要回答 ${count} 个问题。`;
 }
 
+const titleTypeRe = /(?<!\\)"type"\s*:\s*"(?:custom-title|ai-title)"/;
+const userTypeRe = /(?<!\\)"type"\s*:\s*"user"/;
+const sidechainRe = /(?<!\\)"isSidechain"\s*:\s*true\b/;
+const skipUserRe =
+  /(?<!\\)"(?:isMeta|isCompactSummary)"\s*:\s*true\b|(?<!\\)"toolUseResult"\s*:|(?<!\\)"type"\s*:\s*"tool_result"/;
+
 async function transcript(event) {
   const state = {
     custom: "",
@@ -61,12 +70,27 @@ async function transcript(event) {
   ) {
     return state;
   }
+  const needInterrupt = event.hook_event_name === "Stop";
   try {
     const stream = fs.createReadStream(file, { encoding: "utf8" });
     for await (const line of createInterface({
       input: stream,
       crlfDelay: Infinity,
     })) {
+      if (
+        !line.includes('"user"') &&
+        !line.includes('"custom-title"') &&
+        !line.includes('"ai-title"')
+      ) {
+        continue;
+      }
+      const isTitle = titleTypeRe.test(line);
+      const isUser = !isTitle && userTypeRe.test(line);
+      if (!isTitle && !isUser) continue;
+      if (sidechainRe.test(line)) continue;
+      if (isUser && ((!needInterrupt && state.prompt) || skipUserRe.test(line))) {
+        continue;
+      }
       let row;
       try {
         row = JSON.parse(line);
@@ -100,8 +124,9 @@ async function transcript(event) {
         const prompt = value
           .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
           .trim();
-        state.interrupted = prompt.startsWith("[Request interrupted");
-        if (!state.interrupted && !prompt.startsWith("<") && !state.prompt) {
+        const interrupted = prompt.startsWith("[Request interrupted");
+        if (needInterrupt) state.interrupted = interrupted;
+        if (!interrupted && !prompt.startsWith("<") && !state.prompt) {
           state.prompt = plain(prompt);
         }
       }
@@ -112,7 +137,7 @@ async function transcript(event) {
   return state;
 }
 
-const errors = {
+const errors = Object.assign(Object.create(null), {
   rate_limit: "API 请求受到限流。",
   authentication_failed: "API 身份验证失败。",
   oauth_org_not_allowed: "当前组织不允许此 OAuth 登录。",
@@ -123,16 +148,33 @@ const errors = {
   server_error: "API 服务端出错。",
   max_output_tokens: "已达到最大输出 token 数。",
   cloud_credential_error: "云服务凭据出错。",
+  overloaded: "服务过载",
+  verification_required: "需要账号验证",
   unknown: "API 请求失败，服务端未提供原因。",
-};
+});
+
+const known = Object.assign(Object.create(null), {
+  "too many requests": "请求频率超限",
+  "rate limit reached": "请求频率超限",
+  "resource exhausted": "资源配额已耗尽",
+  resource_exhausted: "资源配额已耗尽",
+  unauthorized: "身份验证失败",
+  forbidden: "访问被拒绝",
+  "internal server error": "服务端内部错误",
+  "service unavailable": "服务暂时不可用",
+  "bad gateway": "网关错误",
+  "gateway timeout": "网关超时",
+  overloaded: "服务过载",
+});
 
 function errorText(value) {
   let text =
     typeof value === "string" ? value.trim().replace(/^API Error\s*:\s*/i, "") : "";
   const start = text.indexOf("{");
-  if (start >= 0) {
+  const end = text.lastIndexOf("}");
+  if (start >= 0 && end > start) {
     try {
-      const json = JSON.parse(text.slice(start));
+      const json = JSON.parse(text.slice(start, end + 1));
       const reason = json.error?.message ?? json.message ?? json.error;
       if (typeof reason === "string") {
         text = [text.slice(0, start).replace(/[\s:·-]+$/, ""), reason]
@@ -141,27 +183,16 @@ function errorText(value) {
       }
     } catch {}
   }
-  const known = {
-    "too many requests": "请求频率超限",
-    "rate limit reached": "请求频率超限",
-    unauthorized: "身份验证失败",
-    "internal server error": "服务端内部错误",
-    "service unavailable": "服务暂时不可用",
-    "bad gateway": "网关错误",
-  };
-  const match = plain(text).match(/^(?:(?:HTTP\s+)?([45]\d\d)\s*[:·-]?\s*)?(.+?)\.?$/i);
-  return match && known[match[2].toLowerCase()]
-    ? (match[1] ? "HTTP " + match[1] + " · " : "") + known[match[2].toLowerCase()]
-    : plain(text);
+  const cleaned = plain(text);
+  const match = cleaned.match(/^(?:(?:HTTP\s+)?([45]\d\d)\s*[:·-]?\s*)?(.+?)\.?$/i);
+  const key = match?.[2]?.toLowerCase();
+  return key && Object.hasOwn(known, key)
+    ? (match[1] ? "HTTP " + match[1] + " · " : "") + known[key]
+    : cleaned;
 }
 
 export async function notice(event, env = process.env) {
-  if (
-    !event ||
-    event.agent_id ||
-    env.CLAUDE_SUPPRESS_NOTIFICATIONS === "1" ||
-    env.KIMI_AUTO_SUPPRESS_NOTIFICATIONS === "1"
-  ) {
+  if (!event || event.agent_id || env.CLAUDE_SUPPRESS_NOTIFICATIONS === "1") {
     return null;
   }
 
@@ -218,6 +249,10 @@ export async function notice(event, env = process.env) {
   } else if (name === "StopFailure") {
     const details = errorText(event.error_details);
     const reply = errorText(event.last_assistant_message);
+    const mappedError =
+      typeof event.error === "string" && Object.hasOwn(errors, event.error)
+        ? errors[event.error]
+        : "";
     body =
       details && reply
         ? reply.toLowerCase().includes(details.toLowerCase())
@@ -225,7 +260,7 @@ export async function notice(event, env = process.env) {
           : details.toLowerCase().includes(reply.toLowerCase())
             ? details
             : details + " · " + reply
-        : details || reply || errors[event.error] || plain(event.error) || errors.unknown;
+        : details || reply || mappedError || plain(event.error) || errors.unknown;
   } else if (name === "PreToolUse") {
     body = questionBody(event.tool_input?.questions);
   }

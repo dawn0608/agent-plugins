@@ -3,7 +3,8 @@
 export function money(amount, symbol) {
   const value = Number(amount);
   if (!Number.isFinite(value)) return `${symbol}—`;
-  return `${symbol}${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const sign = value < 0 ? '-' : '';
+  return `${sign}${symbol}${Math.abs(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 export function countText(value) {
@@ -12,5 +13,7 @@ export function countText(value) {
 }
 
 export function currencySymbol(currency) {
-  return currency === 'USD' ? '$' : '¥';
+  if (currency === 'USD') return '$';
+  if (currency === 'CNY' || !currency) return '¥';
+  return `${currency} `;
 }

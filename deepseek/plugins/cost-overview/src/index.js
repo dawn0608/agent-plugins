@@ -11,19 +11,25 @@
  * The result is served on the authenticated connection's Fetch route so
  * both the browser and the desktop carrier use the same transport.
  */
+import { readFileSync } from 'node:fs';
 import { DOCS_URL, MODEL_LABELS, TOOL_PRICE_FALLBACK, parsePricing, pricingTtl } from './pricing.js';
-import { foldCost } from './cost.js';
-import { normalizeBase, walletsOf } from './balance.js';
+import { createCostAccumulator } from './cost.js';
+import { isHttpUrl, normalizeBase, walletsOf } from './balance.js';
 
 const CHANNEL_PATH = '/api/cost-overview/state';
 const DEFAULT_BASE_URL = 'https://api.deepseek.com';
 const DEFAULT_API_KEY_ENV = 'DEEPSEEK_API_KEY';
-const USER_AGENT = 'dsh-cost-overview/1.0.7';
+const PLUGIN_VERSION = typeof __PLUGIN_VERSION__ === 'string'
+  ? __PLUGIN_VERSION__
+  : JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+const USER_AGENT = `dsh-cost-overview/${PLUGIN_VERSION}`;
 const REQUEST_TIMEOUT_MS = 8000;
 /** Balance is account state, not a live feed: one upstream read per minute at most. */
 const SUCCESS_CACHE_MS = 60000;
 const FAILURE_CACHE_MS = 60000;
 const CONFIG_CACHE_MS = 30000;
+const COST_CACHE_LIMIT = 16;
+const TRACKER_CACHE_LIMIT = 64;
 
 export const inject = ['connection'];
 
@@ -78,8 +84,8 @@ export function apply(ctx) {
   }
 
   /** Read the DeepSeek route's own `apiKeyEnv` and `baseURL` from live settings. */
-  async function resolveConfig() {
-    if (cachedConfig !== undefined && Date.now() - cachedConfig.at < CONFIG_CACHE_MS) {
+  async function resolveConfig({ fresh = false } = {}) {
+    if (!fresh && cachedConfig !== undefined && Date.now() - cachedConfig.at < CONFIG_CACHE_MS) {
       return cachedConfig.value;
     }
     let apiKeyEnv = process.env.COST_OVERVIEW_API_KEY_ENV || DEFAULT_API_KEY_ENV;
@@ -118,11 +124,14 @@ export function apply(ctx) {
     return typeof ambient === 'string' && ambient !== '' ? ambient : undefined;
   }
 
-  async function readBalance() {
-    const config = await resolveConfig();
+  async function readBalance({ freshConfig = false } = {}) {
+    const config = await resolveConfig({ fresh: freshConfig });
     const apiKey = await resolveKey(config.apiKeyEnv);
     if (apiKey === undefined) {
-      return { ok: false, reason: 'missing-key', apiKeyEnv: config.apiKeyEnv, baseURL: config.baseURL };
+      return { ok: false, reason: 'missing-key', apiKeyEnv: config.apiKeyEnv };
+    }
+    if (!isHttpUrl(config.baseURL)) {
+      return { ok: false, reason: 'invalid-url' };
     }
 
     const controller = new AbortController();
@@ -140,7 +149,12 @@ export function apply(ctx) {
       });
       if (response.status === 401 || response.status === 403) return { ok: false, reason: 'unauthorized' };
       if (!response.ok) return { ok: false, reason: `http-${response.status}` };
-      const body = await response.json();
+      let body;
+      try {
+        body = await response.json();
+      } catch {
+        return { ok: false, reason: 'invalid-response' };
+      }
       const wallets = walletsOf(body);
       if (wallets.length === 0) return { ok: false, reason: 'no-wallet' };
       return {
@@ -156,16 +170,25 @@ export function apply(ctx) {
     }
   }
 
-  async function balance() {
+  async function balance({ bypassFailureCache = false } = {}) {
     const now = Date.now();
     if (cachedBalance !== undefined) {
-      const ttl = cachedBalance.value.ok === true ? SUCCESS_CACHE_MS : FAILURE_CACHE_MS;
-      if (now - cachedBalance.at < ttl) return cachedBalance.value;
+      if (cachedBalance.value.ok === true) {
+        if (now - cachedBalance.at < SUCCESS_CACHE_MS) return cachedBalance.value;
+      } else if (cachedBalance.value.reason !== 'missing-key' && !bypassFailureCache) {
+        if (now - cachedBalance.at < FAILURE_CACHE_MS) return cachedBalance.value;
+      }
     }
     if (balanceInflight !== undefined) return balanceInflight;
-    balanceInflight = readBalance()
+    const freshConfig = bypassFailureCache || cachedBalance?.value?.ok === false;
+    balanceInflight = readBalance({ freshConfig })
       .then(value => {
-        cachedBalance = { at: Date.now(), value };
+        if (value.reason === 'missing-key') {
+          cachedBalance = undefined;
+          cachedConfig = undefined;
+        } else {
+          cachedBalance = { at: Date.now(), value };
+        }
         return value;
       })
       .finally(() => {
@@ -174,8 +197,44 @@ export function apply(ctx) {
     return balanceInflight;
   }
 
-  /** Session folds keyed by the log offset they were computed at. */
+  /** LRU cache of priced session results keyed by sessionId. */
   const costCache = new Map();
+  /** Incremental per-session event accumulators maintained via `session/event`. */
+  const trackers = new Map();
+
+  function touchLru(map, key, value, limit) {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > limit) {
+      const oldest = map.keys().next();
+      if (oldest.done !== true) map.delete(oldest.value);
+    }
+  }
+
+  if (typeof ctx.on === 'function') {
+    ctx.on('session/event', (session, event) => {
+      if (!session || typeof session.id !== 'string' || !event) return;
+      const seq = event.seq;
+      if (typeof seq !== 'number') return;
+      const existing = trackers.get(session.id);
+      if (existing !== undefined && existing.session === session) {
+        if (seq === existing.lastSeq + 1) {
+          existing.acc.push(event);
+          existing.lastSeq = seq;
+          touchLru(trackers, session.id, existing, TRACKER_CACHE_LIMIT);
+        }
+      } else if (seq === 0) {
+        const tracker = { session, acc: createCostAccumulator(), lastSeq: 0 };
+        tracker.acc.push(event);
+        touchLru(trackers, session.id, tracker, TRACKER_CACHE_LIMIT);
+      }
+    });
+    ctx.on('session/disposed', session => {
+      if (!session || typeof session.id !== 'string') return;
+      trackers.delete(session.id);
+      costCache.delete(session.id);
+    });
+  }
 
   /**
    * The Session's current model before its first call: the durable selection
@@ -184,9 +243,9 @@ export function apply(ctx) {
   function selectionOf(session) {
     try {
       const projections = ctx.get('sessionProjections');
-      if (projections && typeof projections.stateOf === 'function') {
-        const state = projections.stateOf(session, 'modelSelection');
-        const chosen = state === undefined || state === null ? undefined : (state.pending || state.lastUsed);
+      if (projections && typeof projections.snapshot === 'function') {
+        const state = projections.snapshot(session, ['modelSelection'])?.values?.modelSelection;
+        const chosen = state === undefined || state === null ? undefined : (state.next || state.pending || state.lastUsed);
         if (chosen && typeof chosen.model === 'string' && chosen.model !== '') {
           return { provider: String(chosen.provider || ''), model: chosen.model };
         }
@@ -208,6 +267,38 @@ export function apply(ctx) {
     return undefined;
   }
 
+  /** Ensure the session's incremental accumulator is hydrated up to `session.seq`. */
+  function trackerFor(sessionId, session) {
+    let tracker = trackers.get(sessionId);
+    if (tracker === undefined || tracker.session !== session) {
+      tracker = { session, acc: createCostAccumulator(), lastSeq: -1 };
+    }
+    const targetSeq = (Number(session.seq) || 0) - 1;
+    if (tracker.lastSeq < targetSeq && typeof session.snapshotEvents === 'function') {
+      const fromSeq = tracker.lastSeq + 1;
+      const slice = session.snapshotEvents(fromSeq, session.seq);
+      if (Array.isArray(slice)) {
+        const hasSeq = slice.length > 0 && typeof slice[0]?.seq === 'number';
+        if (hasSeq) {
+          for (const event of slice) {
+            if (typeof event?.seq === 'number' && event.seq > tracker.lastSeq) {
+              tracker.acc.push(event);
+              tracker.lastSeq = event.seq;
+            }
+          }
+        } else {
+          const start = slice.length >= session.seq ? fromSeq : 0;
+          for (let index = start; index < slice.length; index += 1) {
+            tracker.acc.push(slice[index]);
+          }
+          tracker.lastSeq = targetSeq;
+        }
+      }
+    }
+    touchLru(trackers, sessionId, tracker, TRACKER_CACHE_LIMIT);
+    return tracker;
+  }
+
   /** Price one Session from its durable log, one logged model call at a time. */
   function costOf(sessionId) {
     if (pricing.table === undefined) {
@@ -218,9 +309,19 @@ export function apply(ctx) {
     if (session === undefined) return { ok: false, reason: 'not-live' };
 
     const cached = costCache.get(sessionId);
-    if (cached !== undefined && cached.seq === session.seq && cached.pricedAt === pricing.at) return cached.value;
+    if (
+      cached !== undefined
+      && cached.session === session
+      && cached.seq === session.seq
+      && cached.pricedAt === pricing.at
+      && cached.value.models.length > 0
+    ) {
+      touchLru(costCache, sessionId, cached, COST_CACHE_LIMIT);
+      return cached.value;
+    }
 
-    const folded = foldCost(session.snapshotEvents(), pricing.table, pricing.toolPrices);
+    const tracker = trackerFor(sessionId, session);
+    const folded = tracker.acc.finalize(pricing.table, pricing.toolPrices);
     const selection = folded.models.length === 0 ? selectionOf(session) : undefined;
     const value = {
       ok: true,
@@ -232,16 +333,16 @@ export function apply(ctx) {
       },
       asOf: Date.now(),
     };
-    costCache.set(sessionId, { seq: session.seq, pricedAt: pricing.at, value });
-    if (costCache.size > 16) {
-      const oldest = costCache.keys().next();
-      if (oldest.done !== true) costCache.delete(oldest.value);
+    if (folded.models.length > 0) {
+      touchLru(costCache, sessionId, { session, seq: session.seq, pricedAt: pricing.at, value }, COST_CACHE_LIMIT);
+    } else {
+      costCache.delete(sessionId);
     }
     return value;
   }
 
-  async function state(sessionId) {
-    const balancePromise = balance();
+  async function state(sessionId, { bypassFailureCache = false } = {}) {
+    const balancePromise = balance({ bypassFailureCache });
     if (pricing.table === undefined) {
       // The first read must complete before a number can exist, so wait for it.
       await refreshPricing();
@@ -269,9 +370,10 @@ export function apply(ctx) {
     requestBody: 'buffered',
     fetch: async request => {
       const url = new URL(request.url);
+      const bypassFailureCache = url.searchParams.get('refresh') === '1';
       return new Response(request.method === 'HEAD'
         ? null
-        : JSON.stringify(await state(url.searchParams.get('session'))), {
+        : JSON.stringify(await state(url.searchParams.get('session'), { bypassFailureCache })), {
         status: 200,
         headers: {
           'content-type': 'application/json; charset=utf-8',
@@ -285,14 +387,14 @@ export function apply(ctx) {
 /** Fetch and parse the official pricing page; `undefined` when it is unusable. */
 async function readPricingPage(lifecycleSignal) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     const response = await fetch(DOCS_URL, {
       headers: { accept: 'text/html,application/xhtml+xml', 'user-agent': USER_AGENT },
       redirect: 'follow',
       signal: AbortSignal.any([controller.signal, lifecycleSignal]),
     });
-    if (!response.ok) return undefined;
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return parsePricing(await response.text());
   } finally {
     clearTimeout(timer);

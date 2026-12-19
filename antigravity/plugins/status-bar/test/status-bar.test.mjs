@@ -5,9 +5,42 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import {
+  acquireLock,
+  displayWidth,
+  formatStatus,
+  inspectTranscript,
+  isNewerBucket,
+  presentation,
+  quotaPrefix,
+} from "../src/statusline.mjs";
 
 const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const win = process.platform === "win32";
+
+const STRIPPED_ENV_KEYS = [
+  "AGY_STATUS_BAR_FILE",
+  "AGY_STATUS_BAR_PTY",
+  "AGY_STATUS_BAR_REFRESH",
+  "AGY_STATUS_BAR_SOCKET",
+  "AGY_STATUS_BAR_TMUX",
+  "AGY_STATUS_BAR_RENDERER",
+  "AGY_STATUS_BAR_WINDOWS_FILE",
+  "AGY_STATUS_BAR_CACHE_DIR",
+  "AGY_STATUS_BAR_NODE",
+  "TMUX",
+  "TMUX_PANE",
+];
+
+function cleanEnv(overrides = {}) {
+  const env = { ...process.env };
+  for (const key of STRIPPED_ENV_KEYS) delete env[key];
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("AGY_STATUS_BAR_")) delete env[key];
+    if (win && key.toLowerCase() === "psmodulepath") delete env[key];
+  }
+  return { ...env, ...overrides };
+}
 
 function goEscapeArg(s) {
   if (!s.length) return '""';
@@ -36,6 +69,54 @@ function goEscapeArg(s) {
   return out;
 }
 
+function runInPty(cmd, args, env, timeoutMs = 5000) {
+  const py = `
+import fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+proc = subprocess.Popen(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+os.close(slave)
+chunks = []
+deadline = time.monotonic() + ${Math.max(1, Math.floor(timeoutMs / 1000))}
+while True:
+    rem = deadline - time.monotonic()
+    if rem <= 0:
+        proc.kill()
+        break
+    r, _, _ = select.select([master], [], [], min(0.05, rem))
+    if r:
+        try:
+            data = os.read(master, 4096)
+            if not data:
+                break
+            chunks.append(data)
+        except OSError:
+            break
+    elif proc.poll() is not None:
+        break
+while True:
+    r, _, _ = select.select([master], [], [], 0.02)
+    if not r:
+        break
+    try:
+        data = os.read(master, 4096)
+        if not data:
+            break
+        chunks.append(data)
+    except OSError:
+        break
+os.close(master)
+code = proc.wait(timeout=2)
+sys.stdout.buffer.write(b"".join(chunks))
+sys.exit(code if code >= 0 else 128 - code)
+`;
+  return spawnSync("python3", ["-c", py, cmd, ...args], {
+    encoding: "utf8",
+    env,
+    timeout: timeoutMs + 2000,
+  });
+}
+
 function removeTree(dir) {
   const until = Date.now() + 15000;
   for (;;) {
@@ -56,12 +137,14 @@ describe("Antigravity status-bar", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy status-bar test-"));
     const base = path.join(home, ".gemini", "antigravity-cli");
     const settings = path.join(base, "settings.json");
-    const env = { ...process.env, HOME: home, USERPROFILE: home, SHELL: "/bin/zsh", ZDOTDIR: home };
-    if (win) {
-      for (const key of Object.keys(env)) {
-        if (key.toLowerCase() === "psmodulepath") delete env[key];
-      }
-    }
+    const env = cleanEnv({
+      HOME: home,
+      USERPROFILE: home,
+      SHELL: "/bin/zsh",
+      ZDOTDIR: home,
+      AGY_STATUS_BAR_CACHE_DIR: path.join(home, "cache"),
+      AGY_LIBVTERM_CACHE: path.join(home, "libvterm-cache"),
+    });
 
     const run = (exe, args, input, extra = {}, options = {}) => {
       const r = spawnSync(exe, args, {
@@ -195,13 +278,12 @@ describe("Antigravity status-bar", () => {
 
       if (win) {
         const statusHost = path.join(installDir, "StatusHost.exe");
-        const csc = path.join(
-          process.env.SystemRoot || "C:\\Windows",
-          "Microsoft.NET",
-          "Framework64",
-          "v4.0.30319",
-          "csc.exe",
-        );
+        const sysRoot = process.env.SystemRoot || "C:\\Windows";
+        const csc = [
+          path.join(sysRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
+          path.join(sysRoot, "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe"),
+        ].find((p) => fs.existsSync(p));
+        assert.ok(csc, "未找到 .NET Framework 4.x csc.exe");
         const fixture = path.join(home, "agy.exe");
         const fixturePlatform = process.arch === "x64" ? ["/platform:x64"] : ["/platform:anycpu"];
         run(csc, [
@@ -248,11 +330,38 @@ describe("Antigravity status-bar", () => {
         assert.ok(fs.statSync(path.join(installDir, "agy-terminal")).mode & 0o111);
         assert.ok(fs.statSync(path.join(installDir, "copy-notice")).mode & 0o111);
         assert.ok(fs.statSync(path.join(installDir, "render")).mode & 0o111);
+        const renderText = fs.readFileSync(path.join(installDir, "render"), "utf8");
+        assert.ok(renderText.includes("else") && renderText.includes("exec node "), "render 应支持 exec node 回退");
         fs.writeFileSync(path.join(home, "agy"), '#!/bin/sh\nprintf "%s" "$1"\n', { mode: 0o755 });
         assert.equal(
           run("/bin/zsh", ["-ic", "agy --version"], "", { PATH: home + ":" + env.PATH }),
           "--version",
         );
+
+        // 验证 copy-notice 在孙进程持有 slave PTY 且子进程已退出时能及时排空退出，不永久挂起
+        const holderScript = path.join(home, "holder.sh");
+        const holderPidFile = path.join(home, "holder.pid");
+        fs.writeFileSync(
+          holderScript,
+          `#!/bin/sh\nsleep 6 </dev/null &\necho "$!" > ${JSON.stringify(holderPidFile)}\nprintf "done-before-grandchild\\n"\nexit 0\n`,
+          { mode: 0o755 },
+        );
+        const copyNoticeBin = path.join(installDir, "copy-notice");
+        const t0 = Date.now();
+        try {
+          const ptyRes = runInPty(copyNoticeBin, [holderScript], cleanEnv({ TERM: "xterm-256color" }), 4000);
+          const elapsed = Date.now() - t0;
+          assert.equal(ptyRes.status, 0, [ptyRes.error, ptyRes.stderr, ptyRes.stdout].filter(Boolean).join("\n"));
+          assert.match(ptyRes.stdout, /done-before-grandchild/);
+          assert.ok(elapsed < 3000, `copy-notice should exit promptly without waiting for grandchild (${elapsed}ms)`);
+        } finally {
+          if (fs.existsSync(holderPidFile)) {
+            const gpid = Number(fs.readFileSync(holderPidFile, "utf8").trim());
+            if (Number.isInteger(gpid) && gpid > 1) {
+              try { process.kill(gpid, "SIGKILL"); } catch {}
+            }
+          }
+        }
       }
 
       // 卸载清理
@@ -277,7 +386,7 @@ describe("Antigravity status-bar", () => {
       const r = spawnSync(process.execPath, [script, ...args], {
         encoding: "utf8",
         input,
-        env: { ...process.env, HOME: tmp, USERPROFILE: tmp, AGY_STATUS_BAR_CACHE_DIR: path.join(tmp, "cache"), ...extra },
+        env: cleanEnv({ HOME: tmp, USERPROFILE: tmp, AGY_STATUS_BAR_CACHE_DIR: path.join(tmp, "cache"), ...extra }),
         timeout: 30000,
       });
       assert.equal(r.status, 0, [r.error, r.stderr, r.stdout].filter(Boolean).join("\n"));
@@ -429,7 +538,7 @@ describe("Antigravity status-bar", () => {
       const r = spawnSync(process.execPath, [script, ...args], {
         encoding: "utf8",
         input,
-        env: { ...process.env, HOME: tmp, USERPROFILE: tmp, AGY_STATUS_BAR_CACHE_DIR: cacheDir, ...extra },
+        env: cleanEnv({ HOME: tmp, USERPROFILE: tmp, AGY_STATUS_BAR_CACHE_DIR: cacheDir, ...extra }),
         timeout: 30000,
       });
       assert.equal(r.status, 0, [r.error, r.stderr, r.stdout].filter(Boolean).join("\n"));
@@ -582,7 +691,7 @@ describe("Antigravity status-bar", () => {
       const r = spawnSync(process.execPath, [script, ...args], {
         encoding: "utf8",
         input,
-        env: { ...process.env, HOME: tmp, USERPROFILE: tmp, AGY_STATUS_BAR_CACHE_DIR: cacheDir, ...extra },
+        env: cleanEnv({ HOME: tmp, USERPROFILE: tmp, AGY_STATUS_BAR_CACHE_DIR: cacheDir, ...extra }),
         timeout: 30000,
       });
       assert.equal(r.status, 0, [r.error, r.stderr, r.stdout].filter(Boolean).join("\n"));
@@ -690,6 +799,316 @@ describe("Antigravity status-bar", () => {
       // 补刷后同一回合不再重复请求
       runScript(["--refresh-expired", process.execPath, stubOk], "", envFor(fileP));
       assert.equal(callCount(), 3, "补刷完成后不再重复请求");
+    } finally {
+      removeTree(tmp);
+    }
+  });
+
+  test("Unicode 宽度、窄终端、模型前缀、大工具输出 CHECKPOINT、连续双 /rewind、抖动、禁用桶与并发安全", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-sb-edge-"));
+    const script = path.join(pluginRoot, "src", "statusline.mjs");
+    const cacheDir = path.join(tmp, "shared-cache");
+    const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+    const envFor = (file) =>
+      win
+        ? { AGY_STATUS_BAR_WINDOWS_FILE: file }
+        : { AGY_STATUS_BAR_PTY: "1", AGY_STATUS_BAR_REFRESH: "1", AGY_STATUS_BAR_FILE: file };
+    const runScript = (args, input, extra = {}, scriptPath = script) => {
+      const r = spawnSync(process.execPath, [scriptPath, ...args], {
+        encoding: "utf8",
+        input,
+        env: cleanEnv({ HOME: tmp, USERPROFILE: tmp, AGY_STATUS_BAR_CACHE_DIR: cacheDir, ...extra }),
+        timeout: 30000,
+      });
+      assert.equal(r.status, 0, [r.error, r.stderr, r.stdout].filter(Boolean).join("\n"));
+      return strip(r.stdout);
+    };
+
+    try {
+      // 1. Unicode displayWidth：组合音标、零宽字符、VS16、ZWJ Emoji、全角字符与 UI 符号
+      assert.equal(displayWidth("hello"), 5);
+      assert.equal(displayWidth("\x1b[38;2;70;167;88m80%\x1b[0m"), 3);
+      assert.equal(displayWidth("e\u0301"), 1, "combining acute mark should be zero width");
+      assert.equal(displayWidth("a\u0300\u0301\u0302"), 1, "stacked combining marks");
+      assert.equal(displayWidth("\u0301\u200B\u200C\u200D\uFE0F\u{E0100}"), 0, "standalone zero-width code points");
+      assert.equal(displayWidth("a\u200Bb"), 2, "ZWSP inside text");
+      assert.equal(displayWidth("\u2764"), 1, "text-presentation heart without VS16");
+      assert.equal(displayWidth("\u2764\uFE0F"), 2, "heart with VS16 has width 2");
+      assert.equal(displayWidth("\u26A0\uFE0F"), 2, "warning sign with VS16 has width 2");
+      assert.equal(displayWidth("1\uFE0F\u20E3"), 2, "keycap emoji has width 2");
+      assert.equal(displayWidth("🚀"), 2);
+      assert.equal(displayWidth("👨‍👩‍👧"), 2, "ZWJ family emoji has width 2");
+      assert.equal(displayWidth("🇺🇸"), 2, "regional indicator flag has width 2");
+      assert.equal(displayWidth("中文"), 4);
+      assert.equal(displayWidth("ＡＢ"), 4);
+      assert.equal(displayWidth("▬‧…⠀"), 4);
+
+      // 超窄终端 cols < 16 不溢出
+      for (const cols of [15, 10, 6, 3, 1]) {
+        const withCtx = formatStatus({
+          terminal_width: cols,
+          cycle_mode: "accept-edits",
+          model: { display_name: "Gemini 4 Neon" },
+          context_window: { context_window_size: 100, used_percentage: 72 },
+        });
+        assert.ok(displayWidth(withCtx) <= cols, `cols=${cols} withCtx overflow: ${displayWidth(withCtx)}`);
+        const noCtx = formatStatus({
+          terminal_width: cols,
+          cycle_mode: "accept-edits",
+          model: { display_name: "Gemini 4 Neon" },
+        });
+        assert.ok(displayWidth(noCtx) <= cols, `cols=${cols} noCtx overflow: ${displayWidth(noCtx)}`);
+      }
+
+      // 2. 下划线分隔模型名的 quotaPrefix 识别
+      assert.equal(quotaPrefix({ model: { id: "o3_mini" } }), "3p");
+      assert.equal(quotaPrefix({ model: { id: "o1_preview" } }), "3p");
+      assert.equal(quotaPrefix({ model: { id: "model_neon" } }), "gemini");
+      assert.equal(quotaPrefix({ model: { id: "foo_carbon_v2" } }), "gemini");
+      assert.equal(quotaPrefix({ model: { id: "foo3bar" } }), "");
+
+      // 3. CHECKPOINT 后跟随 >64KB 工具输出时 inspectTranscript 必须继续扩展到 256KB 尾部
+      const bigTranscript = path.join(tmp, "big-transcript.jsonl");
+      const bigLines = [
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "x".repeat(3200) }),
+        JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", input_tokens: 16000, cache_read_tokens: 0, output_tokens: 500 }),
+        JSON.stringify({ step_index: 50, type: "PLANNER_RESPONSE", status: "DONE", input_tokens: 460000, cache_read_tokens: 0, output_tokens: 800 }),
+        JSON.stringify({ step_index: 51, type: "CHECKPOINT", status: "DONE", input_tokens: 468000, cache_read_tokens: 0, output_tokens: 6000, content: "summary" }),
+      ];
+      for (let i = 0; i < 10; i++) {
+        bigLines.push(JSON.stringify({ step_index: 52 + i, type: "TOOL_RESPONSE", status: "DONE", content: "t".repeat(9000) }));
+      }
+      fs.writeFileSync(bigTranscript, bigLines.join("\n") + "\n");
+      const inspected = inspectTranscript(bigTranscript, null);
+      assert.ok(inspected?.lastCheckpoint, ">64KB tool output after CHECKPOINT must still find lastCheckpoint");
+      assert.equal(inspected.lastCheckpoint.stepIndex, 51);
+      assert.equal(inspected.trailingChars, 90000);
+
+      // 4. 连续两次 /rewind 必须保留首次 preTokens，不从中间回退值二次折算
+      const doubleRewindFile = path.join(tmp, "double-rewind.jsonl");
+      const doubleFooter = path.join(tmp, "double-rewind-footer");
+      const step20 = JSON.stringify({ step_index: 20, type: "PLANNER_RESPONSE", status: "DONE", input_tokens: 30000, cache_read_tokens: 0 });
+      const step100 = JSON.stringify({ step_index: 100, type: "PLANNER_RESPONSE", status: "DONE", input_tokens: 150000, cache_read_tokens: 0 });
+      const step200 = JSON.stringify({ step_index: 200, type: "PLANNER_RESPONSE", status: "DONE", input_tokens: 300000, cache_read_tokens: 0 });
+      const doublePayload = {
+        terminal_width: 110,
+        model: { display_name: "Gemini 4 Neon" },
+        transcript_path: doubleRewindFile,
+        context_window: { context_window_size: 1048576, used_percentage: 60, current_usage: { input_tokens: 300000 } },
+      };
+      fs.writeFileSync(doubleRewindFile, [step20, step100, step200].join("\n") + "\n");
+      assert.match(runScript([], JSON.stringify(doublePayload), envFor(doubleFooter)), /60%/);
+      // 第一次 /rewind：200 -> 100 (150k / 300k * 60% = 30%)
+      fs.writeFileSync(doubleRewindFile, [step20, step100].join("\n") + "\n");
+      assert.match(runScript([], JSON.stringify(doublePayload), envFor(doubleFooter)), /30%/, "first rewind -> 30%");
+      // 第二次连续 /rewind：100 -> 20 (30k / 300k * 60% = 6%，而非错误按 30k/150k*60%=12%)
+      fs.writeFileSync(doubleRewindFile, step20 + "\n");
+      assert.match(runScript([], JSON.stringify(doublePayload), envFor(doubleFooter)), / 6%/, "second consecutive rewind must preserve original preTokens (6%, not 12%)");
+
+      // 也验证通过 --refresh-local 连续双 /rewind
+      const localRewindFile = path.join(tmp, "local-double-rewind.jsonl");
+      const localFooter = path.join(tmp, "local-double-rewind-footer");
+      const localPayload = { ...doublePayload, transcript_path: localRewindFile };
+      fs.writeFileSync(localRewindFile, [step20, step100, step200].join("\n") + "\n");
+      assert.match(runScript([], JSON.stringify(localPayload), envFor(localFooter)), /60%/);
+      fs.writeFileSync(localRewindFile, [step20, step100].join("\n") + "\n");
+      runScript(["--refresh-local"], "", envFor(localFooter));
+      assert.match(strip(fs.readFileSync(localFooter + ".renewed", "utf8")), /30%/);
+      fs.writeFileSync(localRewindFile, step20 + "\n");
+      runScript(["--refresh-local"], "", envFor(localFooter));
+      assert.match(strip(fs.readFileSync(localFooter + ".renewed", "utf8")), / 6%/);
+
+      // 5. reset_in_seconds <= 60s 抖动视为同一窗口，不误判为新周期
+      const nowS = 1_800_000_000;
+      const baseBucket = { remaining_fraction: 0.85, reset: nowS + 3600, observedAt: nowS };
+      const jitterStale = { remaining_fraction: 0.92, reset: nowS + 3635, observedAt: nowS - 10 };
+      const jitterLower = { remaining_fraction: 0.80, reset: nowS + 3635, observedAt: nowS + 1 };
+      const newCycle = { remaining_fraction: 0.99, reset: nowS + 7200, observedAt: nowS + 1 };
+      assert.equal(isNewerBucket(jitterStale, baseBucket, nowS), false, "<=60s reset jitter with higher stale fraction must not win");
+      assert.equal(isNewerBucket(jitterLower, baseBucket, nowS), true, "<=60s reset jitter with lower fraction wins");
+      assert.equal(isNewerBucket(newCycle, baseBucket, nowS), true, ">60s later reset is a genuinely new cycle");
+
+      // 6. 显式 disabled 桶不得被共享缓存复活
+      const disState = {
+        terminal_width: 110,
+        model: { display_name: "Gemini 4 Neon" },
+        has_quota: true,
+        native_quota_at: nowS,
+        quota: {
+          "gemini-5h": { remaining_fraction: 0.82, reset: nowS + 3600 },
+          "gemini-weekly": { disabled: true },
+        },
+      };
+      const disStore = {
+        version: 2,
+        buckets: {
+          "gemini-5h": { remaining_fraction: 0.82, reset: nowS + 3600, observedAt: nowS, source: "native" },
+          "gemini-weekly": { remaining_fraction: 0.91, reset: nowS + 86400, observedAt: nowS - 5, source: "native" },
+        },
+        lastNativeChangeAt: nowS,
+        lastFetchAt: 0,
+        nextAllowedFetchAt: 0,
+        consecutiveFailures: 0,
+        fetchHistory: [],
+      };
+      const disView = presentation(disState, disStore, nowS);
+      assert.match(strip(disView.line), /5h 82%/);
+      assert.doesNotMatch(strip(disView.line), /7d/, "explicitly disabled bucket must not revive from shared cache");
+
+      // 端到端验证 disabled 桶跨会话与 --refresh-local 均不复活
+      const disFileA = path.join(tmp, "dis-a", "footer");
+      const disFileB = path.join(tmp, "dis-b", "footer");
+      const futureIso = new Date(Date.now() + 7200_000).toISOString();
+      runScript(
+        [],
+        JSON.stringify({
+          terminal_width: 110,
+          email: "disabled-test@example.com",
+          model: { display_name: "Gemini 4 Neon" },
+          quota: {
+            "gemini-5h": { remaining_fraction: 0.8, reset_time: futureIso },
+            "gemini-weekly": { remaining_fraction: 0.9, reset_time: futureIso },
+          },
+        }),
+        envFor(disFileA),
+      );
+      const disOutB = runScript(
+        [],
+        JSON.stringify({
+          terminal_width: 110,
+          email: "disabled-test@example.com",
+          model: { display_name: "Gemini 4 Neon" },
+          quota: {
+            "gemini-5h": { remaining_fraction: 0.8, reset_time: futureIso },
+            "gemini-weekly": { disabled: true },
+          },
+        }),
+        envFor(disFileB),
+      );
+      assert.match(disOutB, /5h 80%/);
+      assert.doesNotMatch(disOutB, /7d/);
+      runScript(["--refresh-local"], "", envFor(disFileB));
+      const renewedLine = (fs.readFileSync(disFileB + ".renewed", "utf8").split("\n")[1] || "");
+      assert.doesNotMatch(strip(renewedLine), /7d/);
+
+      // 7. acquireLock 唯一 token 校验与陈旧锁回收
+      const lockFile = path.join(tmp, "test.lock");
+      const rel1 = acquireLock(lockFile);
+      assert.ok(rel1, "initial lock acquire succeeds");
+      assert.equal(acquireLock(lockFile), null, "active lock blocks second acquire");
+      // 模拟陈旧锁并被新持有者回收，旧持有者 release 不得删除新持有者的锁
+      const oldTime = new Date(Date.now() - 60_000);
+      fs.utimesSync(lockFile, oldTime, oldTime);
+      const rel2 = acquireLock(lockFile);
+      assert.ok(rel2, "stale lock reclaimed");
+      rel1();
+      assert.ok(fs.existsSync(lockFile), "old owner release must not delete reclaimed lock");
+      rel2();
+      assert.ok(!fs.existsSync(lockFile), "current owner release removes lock");
+
+      // 8. renew() 期间并发原生更新不被覆盖
+      const concFile = path.join(tmp, "conc", "footer");
+      runScript(
+        [],
+        JSON.stringify({
+          terminal_width: 110,
+          email: "conc@example.com",
+          model: { display_name: "Gemini 4 Neon" },
+          quota: { "gemini-5h": { remaining_fraction: 0.4, reset_time: "2020-01-01T00:00:00Z" } },
+        }),
+        envFor(concFile),
+      );
+      const concQuotaPath = fs.readFileSync(concFile, "utf8").split("\n")[7];
+      const concStub = path.join(tmp, "usage-conc.mjs");
+      fs.writeFileSync(
+        concStub,
+        `import fs from "node:fs";
+const q = JSON.parse(fs.readFileSync(${JSON.stringify(concQuotaPath)}, "utf8"));
+if (!q.lastFetchAt) process.exit(9);
+q.buckets["3p-5h"] = { remaining_fraction: 0.55, reset: Math.floor(Date.now()/1000) + 3600, observedAt: Date.now()/1000 + 1, source: "native" };
+fs.writeFileSync(${JSON.stringify(concQuotaPath)}, JSON.stringify(q));
+console.log(JSON.stringify({command:{data:{groups:[{buckets:[{id:"gemini-5h",remaining_fraction:0.93,reset_time:new Date(Date.now()+7200_000).toISOString()}]}]}}}));`,
+      );
+      runScript(["--refresh-expired", process.execPath, concStub], "", envFor(concFile));
+      const mergedStore = JSON.parse(fs.readFileSync(concQuotaPath, "utf8"));
+      assert.equal(mergedStore.buckets["gemini-5h"]?.remaining_fraction, 0.93);
+      assert.equal(mergedStore.buckets["3p-5h"]?.remaining_fraction, 0.55, "concurrent native update must survive renew()");
+
+      // 9. 通过软链接调用 statusline.mjs 正常工作
+      if (!win) {
+        const linkPath = path.join(tmp, "statusline-link.mjs");
+        fs.symlinkSync(script, linkPath);
+        const symOut = runScript(
+          [],
+          JSON.stringify({ terminal_width: 100, model: { display_name: "Gemini" }, quota: { "gemini-5h": { remaining_fraction: 0.75 } } }),
+          {},
+          linkPath,
+        );
+        assert.match(symOut, /5h 75%/, "invoking statusline.mjs via symlink should execute CLI");
+      }
+
+      // 10. macOS agy-terminal 非交互命令与单横杠参数分流
+      if (!win) {
+        const agyTerminal = path.join(pluginRoot, "macos", "agy-terminal");
+        const scriptSrc = fs.readFileSync(agyTerminal, "utf8");
+        const fnMatch = scriptSrc.match(/is_interactive\(\) \{[\s\S]*?\n\}/);
+        assert.ok(fnMatch, "is_interactive function found");
+        const checkInteractive = (args) => {
+          const r = spawnSync("/bin/bash", ["-c", fnMatch[0] + '\nis_interactive "$@"', "_", ...args], {
+            env: cleanEnv(),
+            timeout: 5000,
+          });
+          return r.status;
+        };
+        for (const nonInteractive of [
+          ["login"],
+          ["logout"],
+          ["server"],
+          ["server", "status"],
+          ["--hub"],
+          ["-hub"],
+          ["--hub=true"],
+          ["-hub=true"],
+          ["--hub-port", "4400"],
+          ["-hub-port", "4400"],
+          ["--hub-port=4400"],
+          ["-hub-port=4400"],
+          ["-output-format", "json"],
+          ["-settings"],
+          ["-settings", "/tmp/a.json", "login"],
+          ["-settings=/tmp/a.json", "logout"],
+        ]) {
+          assert.equal(checkInteractive(nonInteractive), 1, `expected non-interactive: ${nonInteractive.join(" ")}`);
+        }
+        for (const interactive of [
+          [],
+          ["--model", "gemini"],
+          ["-model", "gemini"],
+          ["-settings", "/tmp/custom.json"],
+          ["-settings=/tmp/custom.json"],
+          ["-settings", "usage"],
+        ]) {
+          assert.equal(checkInteractive(interactive), 0, `expected interactive: ${interactive.join(" ")}`);
+        }
+
+        // 真实 PTY 下验证非交互命令直接透传到 agy（不触发 copy-notice / tmux）
+        const fakeBin = path.join(tmp, "bin");
+        fs.mkdirSync(fakeBin, { recursive: true });
+        fs.writeFileSync(path.join(fakeBin, "agy"), '#!/bin/sh\nprintf "PASSTHROUGH:%s\\n" "$*"\n', { mode: 0o755 });
+        for (const args of [["login"], ["logout"], ["server", "status"], ["--hub"], ["-settings"]]) {
+          const res = runInPty(
+            agyTerminal,
+            args,
+            cleanEnv({ PATH: fakeBin + ":" + process.env.PATH, TERM: "xterm-256color" }),
+            5000,
+          );
+          assert.equal(res.status, 0, [res.error, res.stderr, res.stdout].filter(Boolean).join("\n"));
+          assert.ok(
+            res.stdout.includes("PASSTHROUGH:" + args.join(" ")),
+            `expected direct passthrough for ${args.join(" ")}, got: ${res.stdout}`,
+          );
+        }
+      }
     } finally {
       removeTree(tmp);
     }

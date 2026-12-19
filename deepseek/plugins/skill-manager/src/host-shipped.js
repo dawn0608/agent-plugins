@@ -32,13 +32,24 @@ async function officialPackage(directory) {
 // custom skill that resolves inside an official package ships with Harness.
 export function createShippedLookup() {
   const cache = new Map();
+  const inflight = new Map();
   return async function shipped(skill) {
     if (skill?.source !== 'custom' || typeof skill.path !== 'string' || !isAbsolute(skill.path)) return false;
     const directory = dirname(skill.path);
     if (cache.has(directory)) return cache.get(directory);
-    const found = await officialPackage(directory);
-    if (cache.size >= CACHE_LIMIT) cache.clear();
-    cache.set(directory, found);
-    return found;
+    let pending = inflight.get(directory);
+    if (!pending) {
+      pending = officialPackage(directory)
+        .then(found => {
+          if (cache.size >= CACHE_LIMIT) cache.clear();
+          cache.set(directory, found);
+          return found;
+        })
+        .finally(() => {
+          inflight.delete(directory);
+        });
+      inflight.set(directory, pending);
+    }
+    return pending;
   };
 }

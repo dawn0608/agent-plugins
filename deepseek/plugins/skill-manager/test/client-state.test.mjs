@@ -131,3 +131,28 @@ test('authentication status takes precedence over a JSON error envelope', async 
       Response.json({ ok: false, code: 'internal' }, { status })), { code: 'forbidden' });
   }
 });
+
+test('unchanged polls skip publishing so subscribers do not re-render', async () => {
+  let version = 1;
+  const store = createCatalog(async () => catalog([{ ...skill, description: version === 1 ? 'A skill' : 'Updated' }]));
+  let notifications = 0;
+  store.subscribe(() => { notifications += 1; });
+
+  await store.refresh();
+  const firstSnapshot = store.getSnapshot();
+  assert.equal(notifications, 1);
+
+  await store.refresh();
+  assert.equal(notifications, 1);
+  assert.equal(store.getSnapshot(), firstSnapshot);
+
+  version = 2;
+  await store.refresh();
+  assert.equal(notifications, 2);
+  assert.equal(store.getSnapshot().skills[0].description, 'Updated');
+});
+
+test('preserves too-large Host error code on client request', async () => {
+  await assert.rejects(request({ action: 'list' }, undefined, async () =>
+    Response.json({ ok: false, code: 'too-large' }, { status: 413 })), { code: 'too-large' });
+});

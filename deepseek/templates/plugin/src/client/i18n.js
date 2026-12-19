@@ -11,7 +11,7 @@ export const DICTS = {
 
 DICTS.en = {
   pill: 'Example {count}',
-  title: 'Example plugin',
+  title: 'Example Plugin',
 };
 
 /** Interpolate `{name}` placeholders without depending on the locale service. */

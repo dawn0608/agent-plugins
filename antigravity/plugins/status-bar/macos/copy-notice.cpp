@@ -28,6 +28,9 @@ namespace {
 constexpr char beginFrame[] = "\033[?2026h";
 constexpr char endFrame[] = "\033[?2026l";
 constexpr size_t markerSize = sizeof(beginFrame) - 1;
+constexpr uintptr_t RENEW_TIMER_ID = 1;
+constexpr uintptr_t LOCAL_DEBOUNCE_TIMER_ID = 2;
+constexpr int LOCAL_DEBOUNCE_MS = 300;
 
 void output(const std::string& s) { std::fwrite(s.data(), 1, s.size(), stdout); }
 void moveTo(int row, int col) { std::printf("\033[%d;%dH", row + 1, col + 1); }
@@ -90,7 +93,7 @@ class Display {
     VTermScreen* screen;
     // The location covered in the previous frame, in terminal cells.
     int noticeRow = -1, noticeCol = 0;
-    const std::regex copyMessage{R"(^Copied (?:([0-9]+) characters?|[0-9]+ lines? \(([0-9]+) characters?\))$)"};
+    const std::regex copyMessage{R"(^Copied (?:([0-9]+) characters?|[0-9]+ lines? \(([0-9]+) characters?\))(?: |$))"};
 
     const char* footerFile = std::getenv("AGY_STATUS_BAR_FILE");
     const char* socket = std::getenv("AGY_STATUS_BAR_SOCKET");
@@ -98,7 +101,7 @@ class Display {
     const bool scheduled = footerFile && std::getenv("AGY_STATUS_BAR_REFRESH") &&
                            std::strcmp(std::getenv("AGY_STATUS_BAR_REFRESH"), "1") == 0;
     std::string nativeText, visibleLine, tmuxFormat, appliedFormat;
-    ino_t nativeInode = 0, renewedInode = 0;
+    FileStamp nativeStamp{}, renewedStamp{};
     int footerWidth = 0;
     long long due = 0, retryAfter = 0;
     int retryDelay = 30;
@@ -106,6 +109,7 @@ class Display {
     pid_t renewal = -1;
     bool inFrame = false;
     bool localPending = false;
+    bool localTimerArmed = false;
     std::vector<std::string> renewArgs;
     std::vector<std::string> localArgs;
     std::string transcriptPath, sharedQuotaPath;
@@ -125,7 +129,7 @@ class Display {
     void bindTranscriptWatch() {
         closeWatch(transcriptFileFd);
         std::string dir = parentDir(transcriptPath);
-        if (dir != transcriptDir) {
+        if (dir != transcriptDir || transcriptDirFd < 0) {
             closeWatch(transcriptDirFd);
             transcriptDir = dir;
             if (!dir.empty()) {
@@ -152,6 +156,19 @@ class Display {
             else if (fd >= 0) close(fd);
         }
     }
+    void armLocalDebounce() {
+        if (localTimerArmed || !scheduled || localArgs.empty()) return;
+        if (kq >= 0) {
+            struct kevent ev{};
+            EV_SET(&ev, LOCAL_DEBOUNCE_TIMER_ID, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, LOCAL_DEBOUNCE_MS, nullptr);
+            if (kevent(kq, &ev, 1, nullptr, 0, nullptr) == 0) {
+                localTimerArmed = true;
+                return;
+            }
+        }
+        if (renewal > 0) localPending = true;
+        else spawnWorker(localArgs);
+    }
     void spawnWorker(std::vector<std::string>& cmdArgs) {
         if (cmdArgs.empty() || renewal > 0) return;
         std::vector<char*> args;
@@ -159,7 +176,13 @@ class Display {
         args.push_back(nullptr);
         posix_spawnattr_t attr;
         posix_spawnattr_init(&attr);
-        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+        sigset_t defSigs;
+        sigemptyset(&defSigs);
+        sigaddset(&defSigs, SIGINT);
+        sigaddset(&defSigs, SIGTERM);
+        sigaddset(&defSigs, SIGHUP);
+        posix_spawnattr_setsigdefault(&attr, &defSigs);
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
         posix_spawnattr_setpgroup(&attr, 0);
         posix_spawn_file_actions_t actions;
         posix_spawn_file_actions_init(&actions);
@@ -175,12 +198,28 @@ class Display {
     void loadFooter() {
         // Each publisher atomically renames a complete record. Unchanged frames
         // need only metadata checks, including while an agy menu is animating.
-        struct stat statbuf{};
-        ino_t baseId = stat(footerFile, &statbuf) == 0 ? statbuf.st_ino : 0;
+        FileStamp baseStamp = statFile(footerFile ? footerFile : "");
         const std::string renewed = std::string(footerFile) + ".renewed";
-        ino_t altId = scheduled && stat(renewed.c_str(), &statbuf) == 0 ? statbuf.st_ino : 0;
-        if (nativeInode == baseId && renewedInode == altId) return;
-        nativeInode = baseId; renewedInode = altId;
+        FileStamp altStamp = scheduled ? statFile(renewed) : FileStamp{};
+        if (nativeStamp == baseStamp && renewedStamp == altStamp) {
+            if (scheduled) {
+                if (transcriptFileFd < 0 && !transcriptPath.empty()) {
+                    bindTranscriptWatch();
+                    if (transcriptFileFd >= 0 && statFile(transcriptPath) != transcriptStamp) {
+                        transcriptStamp = statFile(transcriptPath);
+                        armLocalDebounce();
+                    }
+                }
+                if (quotaDirFd < 0 && !sharedQuotaPath.empty()) {
+                    bindQuotaWatch();
+                    if (quotaDirFd >= 0 && statFile(sharedQuotaPath) != quotaStamp) {
+                        localFilesChanged();
+                    }
+                }
+            }
+            return;
+        }
+        nativeStamp = baseStamp; renewedStamp = altStamp;
         std::ifstream input(footerFile);
         std::string columns, base, key, when, format, data, newTranscript, newQuota;
         if (!std::getline(input, columns) || !std::getline(input, base)) {
@@ -199,6 +238,9 @@ class Display {
                 transcriptPath = newTranscript;
                 transcriptStamp = statFile(transcriptPath);
                 bindTranscriptWatch();
+            } else if (transcriptFileFd < 0 && !transcriptPath.empty()) {
+                bindTranscriptWatch();
+                if (transcriptFileFd >= 0) transcriptStamp = statFile(transcriptPath);
             }
             const std::string localQuota = std::string(footerFile) + ".quota";
             if (newQuota == localQuota) newQuota.clear();
@@ -206,6 +248,9 @@ class Display {
                 sharedQuotaPath = newQuota;
                 quotaStamp = statFile(sharedQuotaPath);
                 bindQuotaWatch();
+            } else if (quotaDirFd < 0 && !sharedQuotaPath.empty()) {
+                bindQuotaWatch();
+                if (quotaDirFd >= 0) quotaStamp = statFile(sharedQuotaPath);
             }
         }
         if (scheduled && !key.empty()) {
@@ -237,13 +282,23 @@ class Display {
         } else args.insert(args.end(), {"status", wanted ? "on" : "off"});
         args.push_back(nullptr);
         pid_t pid;
+        posix_spawnattr_t attr;
+        posix_spawnattr_init(&attr);
+        sigset_t defSigs;
+        sigemptyset(&defSigs);
+        sigaddset(&defSigs, SIGINT);
+        sigaddset(&defSigs, SIGTERM);
+        sigaddset(&defSigs, SIGHUP);
+        posix_spawnattr_setsigdefault(&attr, &defSigs);
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF);
         posix_spawn_file_actions_t actions;
         posix_spawn_file_actions_init(&actions);
         posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
         posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
         posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-        int rc = posix_spawn(&pid, args[0], &actions, nullptr, const_cast<char**>(args.data()), environ);
+        int rc = posix_spawn(&pid, args[0], &actions, &attr, const_cast<char**>(args.data()), environ);
         posix_spawn_file_actions_destroy(&actions);
+        posix_spawnattr_destroy(&attr);
         if (rc) return;
         int code;
         while (waitpid(pid, &code, 0) < 0) { if (errno != EINTR) return; }
@@ -378,24 +433,42 @@ public:
     }
     void localFilesChanged() {
         if (!scheduled || localArgs.empty()) return;
-        bool dirty = false;
+        bool transcriptDirty = false;
+        bool quotaDirty = false;
         if (!transcriptPath.empty()) {
             auto cur = statFile(transcriptPath);
             if (cur != transcriptStamp) {
                 bool rebound = cur.ino != transcriptStamp.ino;
                 transcriptStamp = cur;
                 if (rebound || transcriptFileFd < 0) bindTranscriptWatch();
-                dirty = true;
+                transcriptDirty = true;
             }
         }
         if (!sharedQuotaPath.empty()) {
             auto cur = statFile(sharedQuotaPath);
             if (cur != quotaStamp) {
                 quotaStamp = cur;
-                dirty = true;
+                quotaDirty = true;
             }
         }
-        if (!dirty) return;
+        if (!transcriptDirty && !quotaDirty) return;
+        if (transcriptDirty) {
+            armLocalDebounce();
+            return;
+        }
+        if (renewal > 0) { localPending = true; return; }
+        spawnWorker(localArgs);
+    }
+    void localDebounceFired() {
+        localTimerArmed = false;
+        if (!scheduled || localArgs.empty()) return;
+        if (!transcriptPath.empty()) {
+            auto cur = statFile(transcriptPath);
+            bool rebound = cur.ino != transcriptStamp.ino;
+            transcriptStamp = cur;
+            if (rebound || transcriptFileFd < 0) bindTranscriptWatch();
+        }
+        if (!sharedQuotaPath.empty()) quotaStamp = statFile(sharedQuotaPath);
         if (renewal > 0) { localPending = true; return; }
         spawnWorker(localArgs);
     }
@@ -403,7 +476,9 @@ public:
         if (renewal < 0 || waitpid(renewal, nullptr, WNOHANG) != renewal) return;
         renewal = -1;
         if (!sharedQuotaPath.empty()) quotaStamp = statFile(sharedQuotaPath);
-        if (!transcriptPath.empty() && statFile(transcriptPath) != transcriptStamp) localPending = true;
+        if (!transcriptPath.empty() && statFile(transcriptPath) != transcriptStamp) {
+            armLocalDebounce();
+        }
         loadFooter();
         footerTouched = true;
         if (!inFrame) {
@@ -418,6 +493,7 @@ public:
         if (localPending) {
             localPending = false;
             if (!transcriptPath.empty()) transcriptStamp = statFile(transcriptPath);
+            if (!sharedQuotaPath.empty()) quotaStamp = statFile(sharedQuotaPath);
             spawnWorker(localArgs);
         }
     }
@@ -448,7 +524,7 @@ public:
         if (width >= 18 && at(height - 1, 0).chars[0] == 'C') {
             auto last = text(height - 1);
             std::smatch match;
-            if (std::regex_match(last, match, copyMessage)) {
+            if (std::regex_search(last, match, copyMessage)) {
                 int row = anchor();
                 std::string count = match[1].matched ? match[1].str() : match[2].str();
                 std::string label = "copied " + count + (count == "1" ? " char" : " chars");
@@ -508,22 +584,39 @@ int main(int argc, char** argv) {
     // The outer terminal already applies OPOST; the output PTY must not repeat it.
     cfmakeraw(&proxyMode);
     if (openpty(&master, &slave, nullptr, &proxyMode, &geometry)) return runDirect(argv + 1);
+    auto restoreSignals = [] {
+        signal(SIGINT, SIG_DFL);
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGHUP, SIG_DFL);
+    };
+    // Ignore SIGINT in the proxy so Ctrl+C reaches the foreground child agy;
+    // ignore SIGTERM/SIGHUP before registering kqueue EVFILT_SIGNAL watches.
+    signal(SIGINT, SIG_IGN);
+    signal(SIGTERM, SIG_IGN);
+    signal(SIGHUP, SIG_IGN);
+
     int events = kqueue();
-    struct kevent watches[3];
+    struct kevent watches[5];
     EV_SET(&watches[0], master, EVFILT_READ, EV_ADD, 0, 0, nullptr);
     EV_SET(&watches[1], SIGWINCH, EVFILT_SIGNAL, EV_ADD, 0, 0, nullptr);
     EV_SET(&watches[2], SIGCHLD, EVFILT_SIGNAL, EV_ADD, 0, 0, nullptr);
-    if (events < 0 || kevent(events, watches, 3, nullptr, 0, nullptr) < 0) {
+    EV_SET(&watches[3], SIGTERM, EVFILT_SIGNAL, EV_ADD, 0, 0, nullptr);
+    EV_SET(&watches[4], SIGHUP, EVFILT_SIGNAL, EV_ADD, 0, 0, nullptr);
+    if (events < 0 || kevent(events, watches, 5, nullptr, 0, nullptr) < 0) {
+        restoreSignals();
         close(master); close(slave);
         if (events >= 0) close(events);
         return runDirect(argv + 1);
     }
+
     pid_t child = fork();
     if (child < 0) {
+        restoreSignals();
         close(events); close(master); close(slave);
         return runDirect(argv + 1);
     }
     if (!child) {
+        restoreSignals();
         close(events); close(master);
         dup2(slave, STDOUT_FILENO); dup2(slave, STDERR_FILENO); close(slave);
         execvp(argv[1], argv + 1);
@@ -531,81 +624,127 @@ int main(int argc, char** argv) {
     }
     close(slave);
 
-    int rows = 24, cols = 80;
-    sizeOfTerminal(rows, cols);
-    Display display(rows, cols, argv + 1, events);
-    std::array<char, 32768> buf{};
-    std::string pending;
-    long long armed = 0;
-    for (;;) {
-        struct kevent event;
-        auto next = display.nextDeadline();
-        timespec fallback{};
-        const timespec* wait = nullptr;
-        if (next != armed) {
-            // The service gives wall-clock reset times. A one-shot continuous
-            // timer delivers an overdue event on wake without polling the Mac.
-            struct kevent change;
-            EV_SET(&change, 1, EVFILT_TIMER, next ? EV_ADD | EV_ONESHOT : EV_DELETE,
-                   NOTE_SECONDS | NOTE_ABSOLUTE | NOTE_MACH_CONTINUOUS_TIME, next, nullptr);
-            if (kevent(events, &change, 1, nullptr, 0, nullptr) == 0 || (!next && errno == ENOENT)) armed = next;
-            else if (next) {
-                fallback = {std::max(0LL, next - std::time(nullptr)), 0};
-                wait = &fallback;
+    bool childExited = false;
+    int childStatus = 0;
+    int termSignal = 0;
+    {
+        int rows = 24, cols = 80;
+        sizeOfTerminal(rows, cols);
+        Display display(rows, cols, argv + 1, events);
+        std::array<char, 32768> buf{};
+        std::string pending;
+        auto consume = [&](const char* data, size_t len) {
+            pending.append(data, len);
+            size_t pos = 0;
+            while (pos < pending.size()) {
+                auto esc = pending.find('\033', pos);
+                if (esc == std::string::npos) esc = pending.size();
+                if (esc > pos) display.forward(pending.data() + pos, esc - pos);
+                pos = esc;
+                if (pos == pending.size()) break;
+                size_t available = std::min(markerSize, pending.size() - pos);
+                const char* ptr = pending.data() + pos;
+                bool start = !std::memcmp(ptr, beginFrame, available);
+                bool end = !std::memcmp(ptr, endFrame, available);
+                if ((start || end) && available < markerSize) break;
+                if (start || end) {
+                    if (start) display.begin(); else display.finish();
+                    pos += markerSize;
+                } else {
+                    // Pass non-marker control sequences intact to the VT parser.
+                    auto next = pending.find('\033', pos + 1);
+                    if (next == std::string::npos) next = pending.size();
+                    display.forward(ptr, next - pos);
+                    pos = next;
+                }
             }
-        }
-        int ready = kevent(events, nullptr, 0, &event, 1, wait);
-        if (!ready) { display.renewIfDue(); continue; }
-        if (ready < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (event.filter == EVFILT_TIMER) { armed = 0; display.renewIfDue(); continue; }
-        if (event.filter == EVFILT_VNODE) { display.localFilesChanged(); continue; }
-        if (event.filter == EVFILT_SIGNAL) {
-            if (event.ident == SIGCHLD) { display.renewalEnded(); continue; }
-            if (!ioctl(STDOUT_FILENO, TIOCGWINSZ, &geometry)) {
-                ioctl(master, TIOCSWINSZ, &geometry);
-                kill(child, SIGWINCH);
+            pending.erase(0, pos);
+        };
+
+        long long armed = 0;
+        for (;;) {
+            struct kevent event;
+            auto next = display.nextDeadline();
+            timespec fallback{};
+            const timespec* wait = nullptr;
+            if (next != armed) {
+                // The service gives wall-clock reset times. A one-shot continuous
+                // timer delivers an overdue event on wake without polling the Mac.
+                struct kevent change;
+                EV_SET(&change, RENEW_TIMER_ID, EVFILT_TIMER, next ? EV_ADD | EV_ONESHOT : EV_DELETE,
+                       NOTE_SECONDS | NOTE_ABSOLUTE | NOTE_MACH_CONTINUOUS_TIME, next, nullptr);
+                if (kevent(events, &change, 1, nullptr, 0, nullptr) == 0 || (!next && errno == ENOENT)) armed = next;
+                else if (next) {
+                    fallback = {std::max(0LL, next - std::time(nullptr)), 0};
+                    wait = &fallback;
+                }
             }
-            continue;
-        }
-        ssize_t n = read(master, buf.data(), buf.size());
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        pending.append(buf.data(), size_t(n));
-        size_t pos = 0;
-        while (pos < pending.size()) {
-            auto esc = pending.find('\033', pos);
-            if (esc == std::string::npos) esc = pending.size();
-            if (esc > pos) display.forward(pending.data() + pos, esc - pos);
-            pos = esc;
-            if (pos == pending.size()) break;
-            size_t available = std::min(markerSize, pending.size() - pos);
-            const char* ptr = pending.data() + pos;
-            bool start = !std::memcmp(ptr, beginFrame, available);
-            bool end = !std::memcmp(ptr, endFrame, available);
-            if ((start || end) && available < markerSize) break;
-            if (start || end) {
-                if (start) display.begin(); else display.finish();
-                pos += markerSize;
-            } else {
-                // Pass non-marker control sequences intact to the VT parser.
-                auto next = pending.find('\033', pos + 1);
-                if (next == std::string::npos) next = pending.size();
-                display.forward(ptr, next - pos);
-                pos = next;
+            int ready = kevent(events, nullptr, 0, &event, 1, wait);
+            if (!ready) { display.renewIfDue(); continue; }
+            if (ready < 0) {
+                if (errno == EINTR) continue;
+                break;
             }
+            if (event.filter == EVFILT_TIMER) {
+                if (event.ident == LOCAL_DEBOUNCE_TIMER_ID) display.localDebounceFired();
+                else { armed = 0; display.renewIfDue(); }
+                continue;
+            }
+            if (event.filter == EVFILT_VNODE) { display.localFilesChanged(); continue; }
+            if (event.filter == EVFILT_SIGNAL) {
+                if (event.ident == SIGTERM || event.ident == SIGHUP) {
+                    termSignal = int(event.ident);
+                    kill(child, termSignal);
+                    break;
+                }
+                if (event.ident == SIGCHLD) {
+                    display.renewalEnded();
+                    if (!childExited && waitpid(child, &childStatus, WNOHANG) == child) {
+                        childExited = true;
+                        // Drain any remaining buffered bytes even if a grandchild keeps slave open.
+                        int fl = fcntl(master, F_GETFL, 0);
+                        if (fl >= 0) fcntl(master, F_SETFL, fl | O_NONBLOCK);
+                        for (int drained = 0; drained < 256; ++drained) {
+                            ssize_t n = read(master, buf.data(), buf.size());
+                            if (n > 0) consume(buf.data(), size_t(n));
+                            else if (n < 0 && errno == EINTR) continue;
+                            else break;
+                        }
+                        break;
+                    }
+                    continue;
+                }
+                if (!ioctl(STDOUT_FILENO, TIOCGWINSZ, &geometry)) {
+                    ioctl(master, TIOCSWINSZ, &geometry);
+                    kill(child, SIGWINCH);
+                }
+                continue;
+            }
+            ssize_t n = read(master, buf.data(), buf.size());
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            consume(buf.data(), size_t(n));
+            if (std::fflush(stdout) != 0) { kill(child, SIGHUP); break; }
         }
-        pending.erase(0, pos);
-        if (std::fflush(stdout) != 0) { kill(child, SIGHUP); break; }
+        if (!pending.empty()) display.forward(pending.data(), pending.size());
+        std::fflush(stdout);
     }
-    if (!pending.empty()) display.forward(pending.data(), pending.size());
-    std::fflush(stdout);
     close(events); close(master);
-    int status = 0;
-    while (waitpid(child, &status, 0) < 0) { if (errno != EINTR) return 1; }
-    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    if (!childExited) {
+        if (termSignal) {
+            for (int i = 0; i < 100; ++i) {
+                pid_t r = waitpid(child, &childStatus, WNOHANG);
+                if (r == child) { childExited = true; break; }
+                if (r < 0 && errno != EINTR) break;
+                usleep(20000);
+            }
+            if (!childExited) return 128 + termSignal;
+        } else {
+            while (waitpid(child, &childStatus, 0) < 0) { if (errno != EINTR) return 1; }
+            childExited = true;
+        }
+    }
+    return WIFEXITED(childStatus) ? WEXITSTATUS(childStatus) : 128 + WTERMSIG(childStatus);
 }
 
 /* License for the statically linked libvterm library:

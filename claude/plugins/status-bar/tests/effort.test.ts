@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 
 const SITE = {
   plugin: 'status-bar',
-  component: 'SessionMode',
+  component: 'SessionMode' as const,
   props: { modes: [] as string[] },
   surface: 'terminal' as const,
   viewport: { columns: 120, rows: 40 },
@@ -45,15 +45,62 @@ test('session.start seeds effort from CLAUDE_CODE_EFFORT_LEVEL', async ($, on) =
   await ui.unmount()
 })
 
-test('session.start falls back to the effortLevel setting', async ($, on) => {
+test('session.start falls back to the effortLevel setting without duplicating settings read on first render', async ($, on) => {
+  let settingsReads = 0
   on('session.start', () => ({ cwd: '/work' }))
-  mock.env(on, {})
-  on('settings.read', () => ({ value: { effortLevel: 'high' } }))
+  mock.env(on, { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' })
+  on('settings.read', () => {
+    settingsReads += 1
+    return { value: { effortLevel: 'high' } }
+  })
+  const clock = mock.clock(on)
   stubRender(on)
 
   await $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  await clock.settle()
+  expect(settingsReads).toBe(1)
   const ui = await $.ui.mount(SITE)
+  await clock.settle()
   expect(await ui.find({ type: 'Text', text: 'high' })).toBeDefined()
+  expect(settingsReads).toBe(1)
+  await ui.unmount()
+})
+
+test('a slow loadEffort read does not overwrite a newer turn.step effort', async ($, on) => {
+  let releaseSettings: (() => void) | undefined
+  on('session.start', () => ({ cwd: '/work' }))
+  mock.env(on, { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' })
+  on('settings.read', async () => {
+    await new Promise<void>((resolve) => {
+      releaseSettings = resolve
+    })
+    return { value: { effortLevel: 'high' } }
+  })
+  mock.clock(on)
+  stubRender(on)
+  stubTurnStep(on)
+
+  const starting = $.session.start({ surface: 'terminal', isInteractive: true, cwd: '/work' })
+  // Yield once so session.start enters settings.read.
+  await Promise.resolve()
+  await Promise.resolve()
+
+  await drain(
+    $.turn.step({
+      turnId: 't',
+      index: 0,
+      model: 'm',
+      effort: 'low',
+      messageCount: 1,
+    }),
+  )
+
+  releaseSettings?.()
+  await starting
+
+  const ui = await $.ui.mount(SITE)
+  expect(await ui.find({ type: 'Text', text: 'low' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'high' })).toBe(undefined)
   await ui.unmount()
 })
 
@@ -61,13 +108,15 @@ test('a main-loop turn.step updates the shown effort', async ($, on) => {
   stubTurnStep(on)
   stubRender(on)
 
-  await drain($.turn.step({
-    turnId: 't',
-    index: 0,
-    model: 'm',
-    effort: 'low',
-    messageCount: 1,
-  }))
+  await drain(
+    $.turn.step({
+      turnId: 't',
+      index: 0,
+      model: 'm',
+      effort: 'low',
+      messageCount: 1,
+    }),
+  )
   const ui = await $.ui.mount(SITE)
   expect(await ui.find({ type: 'Text', text: 'low' })).toBeDefined()
   await ui.unmount()
@@ -77,14 +126,16 @@ test('a subagent turn.step does not change the footer effort', async ($, on) => 
   stubTurnStep(on)
   stubRender(on)
 
-  await drain($.turn.step({
-    turnId: 't',
-    index: 0,
-    model: 'm',
-    effort: 'low',
-    messageCount: 1,
-    agentId: 'sub-1',
-  }))
+  await drain(
+    $.turn.step({
+      turnId: 't',
+      index: 0,
+      model: 'm',
+      effort: 'low',
+      messageCount: 1,
+      agentId: 'sub-1',
+    }),
+  )
   const ui = await $.ui.mount(SITE)
   expect(await ui.find({ type: 'Text', text: 'low' })).toBe(undefined)
   await ui.unmount()
@@ -98,7 +149,8 @@ test('turn.complete passes through for the main loop', async ($, on) => {
     answer: 'ok',
     durationMs: 1,
     isAborted: false,
-    usage: null,
+    reason: 'answer',
+    usage: undefined,
   })
   expect(result.text).toBe('')
 })
@@ -110,7 +162,7 @@ test('per-model effortLevel updates across PostModelSwitch', async ($, on) => {
   on('session.usage', () => ({
     value: { startedAt: 0, context: { percent: 10, window: 100 }, rateLimits: [] },
   }))
-  on('classic.PostModelSwitch', () => ({ value: {} }))
+  on('classic.PostModelSwitch', () => ({}))
   mock.env(on, {})
   on('settings.read', () => ({
     value: {
@@ -127,13 +179,15 @@ test('per-model effortLevel updates across PostModelSwitch', async ($, on) => {
   const ui = await $.ui.mount(SITE)
   expect(await ui.find({ type: 'Text', text: 'high' })).toBeDefined()
 
-  await drain($.turn.step({
-    turnId: 't',
-    index: 0,
-    model: 'model-a',
-    effort: 'max',
-    messageCount: 1,
-  }))
+  await drain(
+    $.turn.step({
+      turnId: 't',
+      index: 0,
+      model: 'model-a',
+      effort: 'max',
+      messageCount: 1,
+    }),
+  )
   expect(await ui.find({ type: 'Text', text: 'max' })).toBeDefined()
 
   model = 'model-b'
@@ -146,6 +200,7 @@ test('per-model effortLevel updates across PostModelSwitch', async ($, on) => {
     prompt_cache_warm: false,
     cache_ttl: '5m',
     estimated_cache_write_usd: 0,
+    pricing: 'catalog',
   })
   expect(await ui.find({ type: 'Text', text: 'low' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'max' })).toBe(undefined)

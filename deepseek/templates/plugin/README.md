@@ -1,4 +1,4 @@
-# Example Plugin (@dawn0608/dsh-example)
+# Example Plugin
 
 A minimal DeepSeek Harness plugin template. Copy `templates/plugin/` to `plugins/<name>/`.
 
@@ -17,11 +17,11 @@ dsh plugin --profile <profile> add ./plugins/<name>
 
 ## Usage and configuration
 
-Replace the package name and metadata, short insert ID in `cordis.patch.yml`, client loader ID, locale namespace, CSS prefix, icon, and both README files. Reuse the host's existing component styles and layouts for plugin pages.
+Replace the package name and metadata, short insert ID in `cordis.patch.yml`, locale namespace, CSS prefix, icon, and both README files. Reuse the host's existing component styles and layouts for plugin pages.
 
 ## Requirements and limitations
 
-Requires Node.js 24 and DeepSeek Harness `>=0.2.2-rc.1 <0.3.0`. The template is private; remove `"private": true` only when preparing a public release. Keep credentials on the server.
+Requires Node.js 24 and DeepSeek Harness `>=0.2.2-rc.1 <0.4.0`. The template is private; remove `"private": true` only when preparing a public release. Keep credentials on the server.
 
 ## Development
 

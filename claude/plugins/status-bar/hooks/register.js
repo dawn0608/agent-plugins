@@ -1,16 +1,21 @@
 import {
+  balanceCacheKey,
+  composeBalance,
+  isDeepSeekBaseUrl,
+  isValidBalance,
+  parseDeepSeekBalance,
+  resolveDeepSeekConfig,
+  sha256Hex,
+} from './balance.js'
+import {
   composeStatus,
   contextPercentFrom,
   dirName,
+  displayWidth,
   mergedEffort,
   normalizeEffort,
   savedEffortFrom,
 } from './status.js'
-import {
-  composeBalance,
-  parseDeepSeekBalance,
-  resolveDeepSeekConfig,
-} from './balance.js'
 
 const POLL_MS = 1000
 const TRANSITION_TIMEOUT_MS = 5000
@@ -18,6 +23,9 @@ const FULL_RETRY_MS = 5000
 const FULL_RETRY_MAX_MS = 60000
 const FULL_RETRY_ATTEMPTS = 5
 const BALANCE_REFRESH_MS = 60000
+const BALANCE_IDLE_THRESHOLD_MS = 300000
+const BALANCE_IDLE_REFRESH_MS = 300000
+const BALANCE_CACHE_TTL_MS = 60000
 const BALANCE_TURN_COOLDOWN_MS = 10000
 const BALANCE_INITIAL_RETRY_MS = 3000
 const BALANCE_RETRY_MS = 30000
@@ -30,6 +38,9 @@ let effortLoaded = false
 // The effort a main-loop turn ran at: in force until the next request, so a
 // settings merge must not replace it with a saved preference.
 let effortFromTurn = false
+// Monotonic guard preventing an older in-flight `loadEffort` from overwriting
+// a newer turn effort, settings merge, or model switch.
+let effortEpoch = 0
 let knownSessionId
 // The transcript's user-turn count as last polled: a decrease within one
 // session is a rewind, which leaves the live token figure describing a
@@ -49,7 +60,7 @@ let fullGeneration = 0
 // summary figure indefinitely.
 let fullFailedKey = ''
 let fullRetryTimer
-let fullRetryAt = 0
+let fullRetryAt
 let fullRetryDelay = FULL_RETRY_MS
 let fullRetryCount = 0
 // A clear/resume has begun and the next session is not ready to draw yet, or a
@@ -67,38 +78,104 @@ let lastMeasurement
 // its own `next(e)` returns, so the post-compaction reset runs only if it did
 // not already happen.
 let sessionStartSeq = 0
-// DeepSeek account balance shown in the bottom-left footer (`PromptHint`) when
+// DeepSeek account balance shown in the `SessionMode` status bar when
 // `ANTHROPIC_BASE_URL` targets `api.deepseek.com`.
 let currentBalance
 let balanceInFlight
 let balanceGeneration = 0
-let balanceNextAt = 0
-let balanceLastSuccessAt = 0
+let balanceNextAt
+let balanceLastSuccessAt
+let balanceBackoffUntil
 let balanceRetryDelay = BALANCE_INITIAL_RETRY_MS
 let balanceTimer
 let balancePendingAfterTurn = false
+let balancePendingBypassCache = false
 let balanceConfigUrl
-let balanceConfigToken
+let balanceConfigTokenHash
+let lastActivityAt
 
-async function readEffort($, settings, model = currentModel) {
-  const env = normalizeEffort(await $.env.get('CLAUDE_CODE_EFFORT_LEVEL'))
-  if (env !== undefined) return env
-  const resolved = settings === undefined ? await $.settings.read() : settings
-  const activeModel =
-    model ??
-    (resolved?.modelSettings ? await $.session.model().catch(() => undefined) : undefined)
-  return savedEffortFrom(resolved, activeModel)
+async function clockNow($) {
+  try {
+    const now = await $.clock.now()
+    if (Number.isFinite(now)) return now
+  } catch {
+    // Fall back to wall clock only when the host provides no clock noun.
+  }
+  return Date.now()
 }
 
-async function loadEffort($, { force = false } = {}) {
-  if (effortLoaded && !force && (effortFromTurn || effortModel === currentModel)) return
+async function markActivity($) {
+  const now = await clockNow($)
+  if (lastActivityAt === undefined || now > lastActivityAt) {
+    lastActivityAt = now
+  }
+  return now
+}
+
+function balanceRefreshInterval(now) {
+  if (lastActivityAt === undefined) return BALANCE_REFRESH_MS
+  return now - lastActivityAt >= BALANCE_IDLE_THRESHOLD_MS
+    ? BALANCE_IDLE_REFRESH_MS
+    : BALANCE_REFRESH_MS
+}
+
+async function readBalanceCache($, key, now) {
   try {
-    const targetModel = currentModel
-    currentEffort = await readEffort($, undefined, targetModel)
-    effortModel = targetModel
+    const entry = await $.store.get(key)
+    if (!entry || typeof entry !== 'object') return undefined
+    const { balance, fetchedAt } = entry
+    if (!Number.isFinite(fetchedAt) || fetchedAt > now) return undefined
+    if (now - fetchedAt >= BALANCE_CACHE_TTL_MS) return undefined
+    if (!isValidBalance(balance)) return undefined
+    return { balance, fetchedAt }
+  } catch {
+    return undefined
+  }
+}
+
+async function writeBalanceCache($, key, entry) {
+  try {
+    await $.store.set(key, entry)
+  } catch {
+    // Shared cache is best-effort; ignore missing or unwritable stores.
+  }
+}
+
+async function readEffort($, settings, { model = currentModel, modelPromise } = {}) {
+  const envPromise = $.env.get('CLAUDE_CODE_EFFORT_LEVEL')
+  const activeModelPromise =
+    modelPromise ??
+    (model !== undefined ? Promise.resolve(model) : $.session.model().catch(() => undefined))
+  const env = normalizeEffort(await envPromise)
+  if (env !== undefined) {
+    const activeModel = (await activeModelPromise) ?? model
+    return { effort: env, model: activeModel }
+  }
+  const [resolved, activeModel] = await Promise.all([
+    settings === undefined ? $.settings.read() : Promise.resolve(settings),
+    activeModelPromise,
+  ])
+  const resolvedModel = activeModel ?? model
+  return { effort: savedEffortFrom(resolved, resolvedModel), model: resolvedModel }
+}
+
+async function loadEffort($, { force = false, model = currentModel, modelPromise } = {}) {
+  if (effortLoaded && !force && (effortFromTurn || (modelPromise === undefined && effortModel === model))) {
+    return
+  }
+  const epoch = effortEpoch
+  try {
+    const result = await readEffort($, undefined, { model, modelPromise })
+    if (epoch !== effortEpoch) return
+    if (effortFromTurn && !force) return
+    currentEffort = result.effort
+    effortModel = result.model
+    if (currentModel === undefined && result.model !== undefined) {
+      currentModel = result.model
+    }
     effortLoaded = true
   } catch {
-    effortLoaded = false
+    if (epoch === effortEpoch) effortLoaded = false
   }
 }
 
@@ -124,36 +201,42 @@ function cancelBalanceTimer() {
 }
 
 function resetBalance({ keepValue = false } = {}) {
-  if (!keepValue) currentBalance = undefined
+  if (!keepValue) {
+    currentBalance = undefined
+    balanceLastSuccessAt = undefined
+  }
   balanceInFlight = undefined
   balanceGeneration += 1
-  balanceNextAt = 0
+  balanceNextAt = undefined
+  balanceBackoffUntil = undefined
   balanceRetryDelay = currentBalance === undefined ? BALANCE_INITIAL_RETRY_MS : BALANCE_RETRY_MS
   balancePendingAfterTurn = false
+  balancePendingBypassCache = false
   cancelBalanceTimer()
 }
 
-function sameBalanceConfig(config) {
+function sameBalanceConfig(config, tokenHash) {
   const nextUrl = config?.url
-  const nextToken = config?.token
-  return nextUrl === balanceConfigUrl && nextToken === balanceConfigToken
+  const nextHash = config ? tokenHash : undefined
+  return nextUrl === balanceConfigUrl && nextHash === balanceConfigTokenHash
 }
 
-function rememberBalanceConfig(config) {
+function rememberBalanceConfig(config, tokenHash) {
   balanceConfigUrl = config?.url
-  balanceConfigToken = config?.token
+  balanceConfigTokenHash = config ? tokenHash : undefined
 }
 
-function scheduleBalanceRefresh($, delay) {
+function scheduleBalanceRefresh($, delay, now, { bypassCache = false } = {}) {
   cancelBalanceTimer()
-  balanceNextAt = Date.now() + delay
+  balanceNextAt = now + delay
   const generation = balanceGeneration
   try {
     balanceTimer = $.clock.after(delay, () => {
       balanceTimer = undefined
       if (generation !== balanceGeneration) return
-      balanceNextAt = 0
-      requestBalanceRefresh($, { force: true })
+      balanceNextAt = undefined
+      balanceBackoffUntil = undefined
+      requestBalanceRefresh($, { force: true, bypassCache })
     })
   } catch {
     balanceTimer = undefined
@@ -169,7 +252,13 @@ async function readDeepSeekConfig($, settings) {
   ])
   const quick = resolveDeepSeekConfig({ envBaseUrl, envToken, envApiKey, envDeepSeekKey })
   if (quick) return quick
-  if (typeof envBaseUrl === 'string' && envBaseUrl.trim() !== '') return null
+  if (
+    typeof envBaseUrl === 'string' &&
+    envBaseUrl.trim() !== '' &&
+    !isDeepSeekBaseUrl(envBaseUrl)
+  ) {
+    return null
+  }
   const resolved =
     settings === undefined ? await $.settings.read().catch(() => undefined) : settings
   const env = resolved?.env && typeof resolved.env === 'object' ? resolved.env : undefined
@@ -185,112 +274,193 @@ async function readDeepSeekConfig($, settings) {
   })
 }
 
-function requestBalanceRefresh($, { force = false, settings } = {}) {
+function requestBalanceRefresh($, { force = false, bypassCache = false, settings } = {}) {
   if (balanceInFlight) {
-    if (force) balancePendingAfterTurn = true
+    if (force) {
+      balancePendingAfterTurn = true
+      if (bypassCache) balancePendingBypassCache = true
+    }
     return
   }
-  if (!force && balanceNextAt > 0 && Date.now() < balanceNextAt) return
+  if (!force && balanceNextAt === Number.POSITIVE_INFINITY) return
 
   const generation = balanceGeneration
   const flight = { generation }
   balanceInFlight = flight
   balancePendingAfterTurn = false
+  balancePendingBypassCache = false
 
   void (async () => {
-    const config = await readDeepSeekConfig($, settings)
-    if (generation !== balanceGeneration) return
-    rememberBalanceConfig(config)
-    if (!config) {
-      const hadBalance = currentBalance !== undefined
-      currentBalance = undefined
-      cancelBalanceTimer()
-      balanceNextAt = Number.POSITIVE_INFINITY
-      if (hadBalance) $.ui.invalidate('ui.render')
-      return
-    }
-
-    let response
+    let enteredBackoff = false
     try {
-      response = await $.http.fetch(config.url, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${config.token}`,
-          Accept: 'application/json',
-        },
-      })
-    } catch {
+      const now = await clockNow($)
       if (generation !== balanceGeneration) return
-      const delay = balanceRetryDelay
-      balanceRetryDelay = Math.min(BALANCE_RETRY_MAX_MS, balanceRetryDelay * 2)
-      scheduleBalanceRefresh($, delay)
-      return
-    }
+      if (lastActivityAt === undefined) lastActivityAt = now
+      if (!force && balanceNextAt !== undefined && now < balanceNextAt) return
 
-    if (generation !== balanceGeneration) return
+      const config = await readDeepSeekConfig($, settings)
+      if (generation !== balanceGeneration) return
+      if (!config) {
+        rememberBalanceConfig(null, undefined)
+        const hadBalance = currentBalance !== undefined
+        currentBalance = undefined
+        balanceLastSuccessAt = undefined
+        balanceBackoffUntil = undefined
+        cancelBalanceTimer()
+        balanceNextAt = Number.POSITIVE_INFINITY
+        if (hadBalance) $.ui.invalidate('ui.render')
+        return
+      }
 
-    if (response?.status === 401 || response?.status === 403) {
-      balanceRetryDelay = BALANCE_RETRY_MAX_MS
-      scheduleBalanceRefresh($, BALANCE_RETRY_MAX_MS)
-      return
-    }
+      const tokenHash = await sha256Hex(config.token)
+      if (generation !== balanceGeneration) return
 
-    const parsed = response?.ok ? parseDeepSeekBalance(response.text) : undefined
-    if (!parsed) {
-      const delay = balanceRetryDelay
-      balanceRetryDelay = Math.min(BALANCE_RETRY_MAX_MS, balanceRetryDelay * 2)
-      scheduleBalanceRefresh($, delay)
-      return
-    }
+      if (balanceConfigUrl !== undefined && !sameBalanceConfig(config, tokenHash)) {
+        const hadBalance = currentBalance !== undefined
+        currentBalance = undefined
+        balanceLastSuccessAt = undefined
+        balanceBackoffUntil = undefined
+        balanceRetryDelay = BALANCE_INITIAL_RETRY_MS
+        if (hadBalance) $.ui.invalidate('ui.render')
+      }
+      rememberBalanceConfig(config, tokenHash)
 
-    const changed = JSON.stringify(parsed) !== JSON.stringify(currentBalance)
-    currentBalance = parsed
-    balanceLastSuccessAt = Date.now()
-    balanceRetryDelay = BALANCE_RETRY_MS
-    scheduleBalanceRefresh($, BALANCE_REFRESH_MS)
-    if (changed) $.ui.invalidate('ui.render')
-  })()
-    .catch(() => {})
-    .finally(() => {
-      if (balanceInFlight === flight) {
-        balanceInFlight = undefined
-        if (generation === balanceGeneration && balancePendingAfterTurn) {
-          balancePendingAfterTurn = false
-          scheduleBalanceRefresh($, BALANCE_TURN_COOLDOWN_MS)
+      const cacheKey = balanceCacheKey(config.url, tokenHash)
+      if (!bypassCache) {
+        const cached = await readBalanceCache($, cacheKey, now)
+        if (generation !== balanceGeneration) return
+        if (cached) {
+          const changed = JSON.stringify(cached.balance) !== JSON.stringify(currentBalance)
+          currentBalance = cached.balance
+          balanceLastSuccessAt = cached.fetchedAt
+          balanceBackoffUntil = undefined
+          balanceRetryDelay = BALANCE_RETRY_MS
+          const age = now - cached.fetchedAt
+          const cadence = balanceRefreshInterval(now)
+          scheduleBalanceRefresh($, Math.max(1, cadence - age), now)
+          if (changed) $.ui.invalidate('ui.render')
+          return
         }
       }
-    })
+
+      let response
+      try {
+        response = await $.http.fetch(config.url, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${config.token}`,
+            Accept: 'application/json',
+          },
+        })
+      } catch {
+        if (generation !== balanceGeneration) return
+        const failNow = await clockNow($)
+        if (generation !== balanceGeneration) return
+        const delay = balanceRetryDelay
+        balanceRetryDelay = Math.min(BALANCE_RETRY_MAX_MS, balanceRetryDelay * 2)
+        balanceBackoffUntil = failNow + delay
+        enteredBackoff = true
+        scheduleBalanceRefresh($, delay, failNow)
+        return
+      }
+
+      if (generation !== balanceGeneration) return
+      const afterNow = await clockNow($)
+      if (generation !== balanceGeneration) return
+
+      if (response?.status === 401 || response?.status === 403) {
+        balanceRetryDelay = BALANCE_RETRY_MAX_MS
+        balanceBackoffUntil = afterNow + BALANCE_RETRY_MAX_MS
+        enteredBackoff = true
+        scheduleBalanceRefresh($, BALANCE_RETRY_MAX_MS, afterNow)
+        return
+      }
+
+      const parsed = response?.ok ? parseDeepSeekBalance(response.text) : undefined
+      if (!parsed) {
+        const delay = balanceRetryDelay
+        balanceRetryDelay = Math.min(BALANCE_RETRY_MAX_MS, balanceRetryDelay * 2)
+        balanceBackoffUntil = afterNow + delay
+        enteredBackoff = true
+        scheduleBalanceRefresh($, delay, afterNow)
+        return
+      }
+
+      const changed = JSON.stringify(parsed) !== JSON.stringify(currentBalance)
+      currentBalance = parsed
+      balanceLastSuccessAt = afterNow
+      balanceBackoffUntil = undefined
+      balanceRetryDelay = BALANCE_RETRY_MS
+      await writeBalanceCache($, cacheKey, { balance: parsed, fetchedAt: afterNow })
+      if (generation !== balanceGeneration) return
+      scheduleBalanceRefresh($, balanceRefreshInterval(afterNow), afterNow)
+      if (changed) $.ui.invalidate('ui.render')
+    } catch {
+      // Never let background refresh errors propagate unhandled.
+    } finally {
+      if (balanceInFlight === flight) {
+        balanceInFlight = undefined
+        const shouldFollowUp =
+          generation === balanceGeneration &&
+          balancePendingAfterTurn &&
+          !enteredBackoff &&
+          balanceNextAt !== Number.POSITIVE_INFINITY
+        const followUpBypassCache = balancePendingBypassCache
+        balancePendingAfterTurn = false
+        balancePendingBypassCache = false
+        if (shouldFollowUp) {
+          const now = await clockNow($)
+          if (
+            generation === balanceGeneration &&
+            balanceNextAt !== Number.POSITIVE_INFINITY &&
+            (balanceBackoffUntil === undefined || now >= balanceBackoffUntil)
+          ) {
+            scheduleBalanceRefresh($, BALANCE_TURN_COOLDOWN_MS, now, {
+              bypassCache: followUpBypassCache,
+            })
+          }
+        }
+      }
+    }
+  })()
 }
 
-function triggerPostTurnBalance($) {
+function triggerPostTurnBalance($, now) {
   if (balanceNextAt === Number.POSITIVE_INFINITY) return
+  if (balanceBackoffUntil !== undefined && now < balanceBackoffUntil) return
   if (balanceInFlight) {
     balancePendingAfterTurn = true
+    balancePendingBypassCache = true
     return
   }
-  const elapsed = Date.now() - balanceLastSuccessAt
-  if (balanceLastSuccessAt === 0 || elapsed >= BALANCE_TURN_COOLDOWN_MS) {
-    requestBalanceRefresh($, { force: true })
+  if (balanceLastSuccessAt === undefined) {
+    requestBalanceRefresh($, { force: true, bypassCache: true })
+    return
+  }
+  const elapsed = now - balanceLastSuccessAt
+  if (elapsed >= BALANCE_TURN_COOLDOWN_MS) {
+    requestBalanceRefresh($, { force: true, bypassCache: true })
   } else {
-    scheduleBalanceRefresh($, BALANCE_TURN_COOLDOWN_MS - elapsed)
+    scheduleBalanceRefresh($, BALANCE_TURN_COOLDOWN_MS - elapsed, now, { bypassCache: true })
   }
 }
 
-function scheduleFullRetry($) {
+async function scheduleFullRetry($, generation) {
   if (fullRetryCount >= FULL_RETRY_ATTEMPTS) {
     fullRetryAt = Number.POSITIVE_INFINITY
     return
   }
+  const now = await clockNow($)
+  if (generation !== fullGeneration) return
   const delay = fullRetryDelay
   fullRetryDelay = Math.min(FULL_RETRY_MAX_MS, fullRetryDelay * 2)
   fullRetryCount += 1
-  fullRetryAt = Date.now() + delay
-  const generation = fullGeneration
+  fullRetryAt = now + delay
   try {
     fullRetryTimer = $.clock.after(delay, () => {
       fullRetryTimer = undefined
       if (generation !== fullGeneration) return
-      fullRetryAt = 0
+      fullRetryAt = undefined
       $.ui.invalidate('ui.render')
     })
   } catch {
@@ -303,7 +473,7 @@ function resetFullReading() {
   fullInFlight = undefined
   fullGeneration += 1
   fullFailedKey = ''
-  fullRetryAt = 0
+  fullRetryAt = undefined
   fullRetryDelay = FULL_RETRY_MS
   fullRetryCount = 0
   cancelFullRetry()
@@ -318,6 +488,7 @@ function markSession(id) {
   knownTurns = undefined
   liveTokensStale = false
   resetFullReading()
+  effortEpoch += 1
   effortLoaded = false
   if (switched) effortFromTurn = false
   transitioning = false
@@ -330,55 +501,62 @@ function markSession(id) {
 // request per tool and memory file, so it is read once per session state, in the
 // background, and redrawn when it lands. A failure backs off instead of asking
 // again on every draw.
-function requestFullReading($, sessionId, model) {
+function requestFullReading($, sessionId, model, now) {
   if (transitioning || compacting) return
   if (sessionId === undefined || model === undefined) return
   if (fullReading?.sessionId === sessionId && fullReading?.model === model) return
 
   const key = `${sessionId}\u0000${model}`
   if (fullInFlight?.key === key) return
-  if (fullFailedKey === key && Date.now() < fullRetryAt) return
+  if (fullFailedKey === key && fullRetryAt !== undefined && now < fullRetryAt) return
 
   const generation = fullGeneration
   const flight = { key, generation }
   fullInFlight = flight
-  void $.session.usage({ breakdown: 'full' }).then(
-    (usage) => {
-      if (generation !== fullGeneration) return
-      const breakdown = usage?.context?.breakdown
-      if (Number.isFinite(breakdown?.percentage)) {
-        fullFailedKey = ''
-        fullRetryAt = 0
-        fullRetryDelay = FULL_RETRY_MS
-        fullRetryCount = 0
-        cancelFullRetry()
-        fullReading = {
-          sessionId,
-          model,
-          percent: breakdown.percentage,
+  void $.session
+    .usage({ breakdown: 'full' })
+    .then(
+      async (usage) => {
+        if (generation !== fullGeneration) return
+        const breakdown = usage?.context?.breakdown
+        if (Number.isFinite(breakdown?.percentage)) {
+          fullFailedKey = ''
+          fullRetryAt = undefined
+          fullRetryDelay = FULL_RETRY_MS
+          fullRetryCount = 0
+          cancelFullRetry()
+          fullReading = {
+            sessionId,
+            model,
+            percent: breakdown.percentage,
+          }
+          $.ui.invalidate('ui.render')
+        } else {
+          fullFailedKey = key
+          await scheduleFullRetry($, generation)
+          if (generation !== fullGeneration) return
+          $.ui.invalidate('ui.render')
         }
-        $.ui.invalidate('ui.render')
-      } else {
+      },
+      async () => {
+        if (generation !== fullGeneration) return
         fullFailedKey = key
-        scheduleFullRetry($)
+        await scheduleFullRetry($, generation)
+        if (generation !== fullGeneration) return
         $.ui.invalidate('ui.render')
-      }
-    },
-    () => {
-      if (generation !== fullGeneration) return
-      fullFailedKey = key
-      scheduleFullRetry($)
-      $.ui.invalidate('ui.render')
-    },
-  ).finally(() => {
-    if (fullInFlight === flight) fullInFlight = undefined
-  })
+      },
+    )
+    .finally(() => {
+      if (fullInFlight === flight) fullInFlight = undefined
+    })
 }
 
 function measurementKey({ context, rateLimits }) {
-  const windows = (rateLimits ?? []).map(({ kind, percentUsed, resetsAt }) =>
-    JSON.stringify([kind, Math.round(percentUsed), resetsAt]),
-  ).sort()
+  const windows = (rateLimits ?? [])
+    .map(({ kind, percentUsed, resetsAt }) =>
+      JSON.stringify([kind, Math.round(percentUsed), resetsAt]),
+    )
+    .sort()
   return JSON.stringify([context?.percent, context?.tokens, context?.window, windows])
 }
 
@@ -412,6 +590,7 @@ function startPolling($) {
           currentModel = model
           resetFullReading()
           if (switched) {
+            effortEpoch += 1
             effortFromTurn = false
             effortLoaded = false
           }
@@ -444,6 +623,8 @@ function startPolling($) {
 
 export function register(on) {
   on('session.start', async ($, e, next) => {
+    await markActivity($)
+    effortEpoch += 1
     effortLoaded = false
     effortFromTurn = false
     await loadEffort($, { force: true })
@@ -465,6 +646,7 @@ export function register(on) {
       knownTurns = undefined
       liveTokensStale = false
       resetFullReading()
+      effortEpoch += 1
       effortLoaded = false
       effortFromTurn = false
       $.ui.invalidate('ui.render')
@@ -497,6 +679,7 @@ export function register(on) {
   // and a compaction (source `compact`), when the new state is bound and can be
   // read. This is the redraw that makes /clear reset immediately.
   on('classic.SessionStart', async ($, e, next) => {
+    await markActivity($)
     sessionStartSeq += 1
     pollGeneration += 1
     markSession(await $.session.id().catch(() => undefined))
@@ -504,9 +687,13 @@ export function register(on) {
     compacting = false
     cancelTransitionTimer()
     resetFullReading()
-    // A compaction keeps the session's effort and window; a clear, resume,
-    // fork, or fresh start takes the setting and a fresh live figure again.
-    if (e.source !== 'compact') {
+    // A compaction keeps the session's effort and window, but shrinks the
+    // transcript so `knownTurns` must refresh to avoid a false rewind signal;
+    // a clear, resume, fork, or fresh start resets effort and live state.
+    if (e.source === 'compact') {
+      knownTurns = await $.session.turns().catch(() => undefined)
+    } else {
+      effortEpoch += 1
       effortLoaded = false
       effortFromTurn = false
       knownTurns = undefined
@@ -518,6 +705,7 @@ export function register(on) {
 
   // /cd and a host's directory change redraw at once; the poll is the fallback.
   on('classic.CwdChanged', async ($, e, next) => {
+    await markActivity($)
     $.ui.invalidate('ui.render')
     return next(e)
   })
@@ -525,8 +713,10 @@ export function register(on) {
   // /model, the picker, an SDK switch, an automatic fallback or a resume:
   // redraw at once; the poll is the fallback.
   on('classic.PostModelSwitch', async ($, e, next) => {
+    await markActivity($)
     pollGeneration += 1
     resetFullReading()
+    effortEpoch += 1
     effortFromTurn = false
     effortLoaded = false
     $.ui.invalidate('ui.render')
@@ -540,10 +730,16 @@ export function register(on) {
     const settings = await next(e)
     if (next.origin.plugin === 'engine' && e.source === undefined) {
       try {
-        const env = normalizeEffort(await $.env.get('CLAUDE_CODE_EFFORT_LEVEL'))
-        const activeModel =
-          currentModel ??
-          (settings?.modelSettings ? await $.session.model().catch(() => undefined) : undefined)
+        const [envRaw, activeModel] = await Promise.all([
+          $.env.get('CLAUDE_CODE_EFFORT_LEVEL'),
+          currentModel !== undefined
+            ? Promise.resolve(currentModel)
+            : settings?.modelSettings
+              ? $.session.model().catch(() => undefined)
+              : Promise.resolve(undefined),
+        ])
+        const env = normalizeEffort(envRaw)
+        effortEpoch += 1
         currentEffort = mergedEffort({
           env,
           saved: savedEffortFrom(settings, activeModel),
@@ -554,13 +750,15 @@ export function register(on) {
         effortModel = activeModel
         effortLoaded = true
       } catch {
+        effortEpoch += 1
         effortLoaded = false
       }
       resetFullReading()
       const nextConfig = await readDeepSeekConfig($, settings)
-      if (!sameBalanceConfig(nextConfig)) {
-        rememberBalanceConfig(nextConfig)
-        resetBalance({ keepValue: Boolean(nextConfig) })
+      const nextTokenHash = nextConfig ? await sha256Hex(nextConfig.token) : undefined
+      if (!sameBalanceConfig(nextConfig, nextTokenHash)) {
+        rememberBalanceConfig(nextConfig, nextTokenHash)
+        resetBalance({ keepValue: false })
         if (nextConfig) {
           requestBalanceRefresh($, { force: true, settings })
         } else {
@@ -574,6 +772,7 @@ export function register(on) {
 
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
+      await markActivity($)
       compacting = false
       $.ui.invalidate('ui.render')
     }
@@ -582,10 +781,12 @@ export function register(on) {
 
   on('turn.step', async function* ($, e, next) {
     if (e.agentId === undefined) {
+      await markActivity($)
       // The step's `effort` is the level the request runs at; the model is
       // left to `classic.PostModelSwitch` and the poll, so that the resolved
       // id a step names never replaces the name `/model` shows.
       const nextEffort = normalizeEffort(e.effort)
+      effortEpoch += 1
       effortFromTurn = nextEffort !== undefined
       if (nextEffort !== currentEffort) {
         currentEffort = nextEffort
@@ -594,7 +795,11 @@ export function register(on) {
       }
     }
     try {
-      return yield* next(e)
+      const result = yield* next(e)
+      if (e.agentId === undefined && result?.usage != null) {
+        liveTokensStale = false
+      }
+      return result
     } finally {
       // Each response settles the window's fill; redraw once it is consumed
       // rather than waiting for the next poll tick.
@@ -618,12 +823,16 @@ export function register(on) {
     const main = e.agentId === undefined && e.trigger !== 'precompute'
     const seq = sessionStartSeq
     if (main) {
+      await markActivity($)
       compacting = true
       $.ui.invalidate('ui.render')
     }
     try {
       const result = await next(e)
-      if (main && result.skip === undefined && seq === sessionStartSeq) resetFullReading()
+      if (main && result.skip === undefined && seq === sessionStartSeq) {
+        resetFullReading()
+        knownTurns = await $.session.turns().catch(() => undefined)
+      }
       return result
     } finally {
       if (main) {
@@ -639,8 +848,11 @@ export function register(on) {
       compacting = false
       // The turn's last response is the live figure again; until one lands, a
       // rewound conversation keeps drawing its exact full reading.
-      if (!e.isAborted) liveTokensStale = false
-      triggerPostTurnBalance($)
+      if ((!e.isAborted && e.reason !== 'error') || e.usage != null) {
+        liveTokensStale = false
+      }
+      const now = await markActivity($)
+      triggerPostTurnBalance($, now)
       $.ui.invalidate('ui.render')
     }
     return result
@@ -652,51 +864,53 @@ export function register(on) {
     startPolling($)
     requestBalanceRefresh($)
 
+    const wasHidden = transitioning || compacting
+    const modelPromise = $.session.model().catch(() => undefined)
+    const needEffortPrefetch =
+      !effortLoaded || (!effortFromTurn && effortModel !== currentModel)
+
+    const [nextModel, id, rawCwd, initialUsage, now] = await Promise.all([
+      modelPromise,
+      $.session.id().catch(() => undefined),
+      $.session.cwd().catch(() => undefined),
+      wasHidden
+        ? Promise.resolve(undefined)
+        : $.session.usage({ breakdown: 'summary' }).catch(() => undefined),
+      clockNow($),
+      needEffortPrefetch ? loadEffort($, { modelPromise }) : Promise.resolve(),
+    ])
+
     let model = currentModel
-    try {
-      const nextModel = await $.session.model()
-      if (nextModel !== undefined) {
-        model = nextModel
-        if (nextModel !== currentModel) {
-          const switched = currentModel !== undefined
-          currentModel = nextModel
-          resetFullReading()
-          if (switched) {
-            effortFromTurn = false
-            effortLoaded = false
-          }
+    if (nextModel !== undefined) {
+      model = nextModel
+      if (nextModel !== currentModel) {
+        const switched = currentModel !== undefined
+        currentModel = nextModel
+        resetFullReading()
+        if (switched && effortModel !== nextModel) {
+          effortEpoch += 1
+          effortFromTurn = false
+          effortLoaded = false
         }
       }
-    } catch {
-      // Between a clear and the new session's bind; draw what was last read.
     }
 
     let sessionId = knownSessionId
-    try {
-      const id = await $.session.id()
-      markSession(id)
-      if (id !== undefined) sessionId = id
-    } catch {
-      // Same window between sessions; the poll and SessionStart catch it too.
-    }
+    markSession(id)
+    if (id !== undefined) sessionId = id
 
-    let dir
-    try {
-      dir = dirName(await $.session.cwd())
-    } catch {
-      // Between sessions the directory is unreadable; draw the rest.
-    }
+    const dir = dirName(rawCwd)
 
-    await loadEffort($)
+    if (!effortLoaded || (!effortFromTurn && effortModel !== model)) {
+      await loadEffort($, { model })
+    }
 
     let percent
     if (!transitioning && !compacting) {
-      let usage
-      try {
-        usage = await $.session.usage({ breakdown: 'summary' })
-      } catch {
-        usage = undefined
-      }
+      const usage =
+        wasHidden && initialUsage === undefined
+          ? await $.session.usage({ breakdown: 'summary' }).catch(() => undefined)
+          : initialUsage
       // Both can be undefined between sessions; `?.` would then match and read
       // the missing reading's percent.
       const exact =
@@ -720,31 +934,36 @@ export function register(on) {
         // /context divides the last response's input by the compaction window;
         // without a response (or after a rewind) only its full breakdown knows
         // the figure.
-        requestFullReading($, sessionId, model)
+        requestFullReading($, sessionId, model, now)
       }
     }
+
+    const columns = e.viewport?.columns ?? 120
+    const balanceRuns = composeBalance({
+      balance: currentBalance,
+      columns,
+      showLabel: false,
+    })
+    const balanceText = balanceRuns.map((run) => run.text).join('')
+    const reserved = balanceRuns.length > 0 ? displayWidth(balanceText) + 3 : 0
 
     const parts = composeStatus({
       dir,
       model,
       effort: currentEffort,
       percent,
-      columns: e.viewport?.columns ?? 120,
+      columns,
+      reserved,
     })
 
     // The balance sits after the model and its effort, just before the context
     // ring: `model ‧ effort` keeps its pairing, the two numeric readings sit
     // together, and the ring stays the row's last word.
-    const balanceRuns = composeBalance({
-      balance: currentBalance,
-      columns: e.viewport?.columns ?? 120,
-      showLabel: false,
-    })
     if (balanceRuns.length > 0) {
       const at = parts.findIndex((part) => part.kind === 'context')
       parts.splice(at === -1 ? parts.length : at, 0, {
         kind: 'balance',
-        text: balanceRuns.map((run) => run.text).join(''),
+        text: balanceText,
         runs: balanceRuns,
       })
     }
@@ -760,7 +979,14 @@ export function register(on) {
       }
       if (part.runs) {
         for (const run of part.runs) {
-          children.push(Text({ color: run.color, weight: run.weight, children: [run.text] }))
+          children.push(
+            Text({
+              color: run.color,
+              dimColor: run.dimColor,
+              weight: run.weight,
+              children: [run.text],
+            }),
+          )
         }
       } else {
         children.push(

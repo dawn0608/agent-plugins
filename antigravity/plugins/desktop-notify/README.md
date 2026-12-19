@@ -20,7 +20,7 @@ Antigravity CLI 原生桌面通知插件（通过根目录 `hooks.json` 自动�
 agy plugin install .
 ```
 
-2. 初始化本机原生通知助手（macOS 编译 ~50 KB `Antigravity CLI.app` 到插件数据目录；Windows 注册 Toast AUMID 与图标）：
+2. 初始化本机原生通知助手（macOS 构建原生 `Antigravity CLI.app` 到插件数据目录；Windows 注册 Toast AUMID 与图标）：
 
 ```bash
 node scripts/setup.mjs
