@@ -185,8 +185,12 @@ describe("Claude desktop-notify", () => {
       ]);
       if (process.platform === "darwin") {
         const app = path.join(dataDir, "Claude Code.app");
-        assert.ok(fs.existsSync(path.join(app, "Contents", "MacOS", "Notify")));
+        const notifyBin = path.join(app, "Contents", "MacOS", "Notify");
+        assert.ok(fs.existsSync(notifyBin));
         run("codesign", ["--verify", "--strict", app]);
+        assert.match(run("otool", ["-L", notifyBin]), /CoreServices/);
+        const badInput = spawnSync(notifyBin, [], { input: "{}", encoding: "utf8", timeout: 10000 });
+        assert.equal(badInput.status, 2);
 
         const customWav = path.join(dataDir, "sample.wav");
         fs.writeFileSync(customWav, Buffer.alloc(44));

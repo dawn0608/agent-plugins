@@ -130,6 +130,8 @@ if (process.platform === "darwin") {
       "-framework",
       "Foundation",
       "-framework",
+      "CoreServices",
+      "-framework",
       "UserNotifications",
       path.join(pluginRoot, "macos", "Notice.m"),
       "-o",
