@@ -3,7 +3,7 @@
   "owner": {
     "name": "Dawn"
   },
-  "description": "Claude Code 底部状态栏与本机桌面通知插件",
+  "description": "Claude Code 底部状态栏、本机桌面通知与通用 MCP 集合插件",
   "plugins": [
     {
       "name": "status-bar",
@@ -14,6 +14,11 @@
       "name": "desktop-notify",
       "source": "./claude/plugins/desktop-notify",
       "description": "本机桌面通知（回复完成、提问、计划审批、MCP 交互与失败）"
+    },
+    {
+      "name": "mcp-hub",
+      "source": "./claude/plugins/mcp-hub",
+      "description": "通用 MCP 集合插件（统一打包常用公开 MCP 服务）"
     }
   ]
 }

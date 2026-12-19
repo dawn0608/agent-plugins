@@ -37,5 +37,7 @@ jobs:
           & ([scriptblock]::Create((Invoke-RestMethod 'https://antigravity.google/cli/install.ps1')))
           "$env:LOCALAPPDATA\agy\bin" | Out-File -Encoding utf8 -Append $env:GITHUB_PATH
       - run: agy plugin validate --strict antigravity/plugins/desktop-notify
+      - run: agy plugin validate --strict antigravity/plugins/mcp-hub
       - run: node --test antigravity/plugins/desktop-notify/test/notice.test.mjs
+      - run: node --test antigravity/plugins/mcp-hub/test/mcp-hub.test.mjs
       - run: node --test antigravity/plugins/status-bar/test/status-bar.test.mjs

@@ -31,5 +31,7 @@ jobs:
       - run: claude plugin validate .
       - run: claude plugin validate claude/plugins/status-bar
       - run: claude plugin validate claude/plugins/desktop-notify
+      - run: claude plugin validate claude/plugins/mcp-hub
       - run: claude plugin test claude/plugins/status-bar
       - run: node --test claude/plugins/desktop-notify/test/notice.test.mjs
+      - run: node --test claude/plugins/mcp-hub/test/mcp-hub.test.mjs

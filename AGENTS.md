@@ -12,24 +12,28 @@
   - `claude plugin validate .`
   - `claude plugin validate claude/plugins/status-bar`
   - `claude plugin validate claude/plugins/desktop-notify`
+  - `claude plugin validate claude/plugins/mcp-hub`
   - `claude plugin test claude/plugins/status-bar`
   - `node --test claude/plugins/desktop-notify/test/notice.test.mjs`
+  - `node --test claude/plugins/mcp-hub/test/mcp-hub.test.mjs`
 - Antigravity 块：
   - `agy plugin validate --strict antigravity/plugins/desktop-notify`
+  - `agy plugin validate --strict antigravity/plugins/mcp-hub`
   - `node --test antigravity/plugins/desktop-notify/test/notice.test.mjs`
+  - `node --test antigravity/plugins/mcp-hub/test/mcp-hub.test.mjs`
   - `node --test antigravity/plugins/status-bar/test/status-bar.test.mjs`
 - DeepSeek 块：
   - 在 `deepseek/` 运行 `npm run verify`（细则见 [deepseek/AGENTS.md](deepseek/AGENTS.md)）
 
 ## 目录与模块
 
-- `claude/plugins/`：`status-bar`、`desktop-notify`；根 `.claude-plugin/marketplace.json` 定义 `dawn-plugins` 市场
-- `antigravity/plugins/`：`status-bar`、`desktop-notify`（原生 `plugin.json` + `hooks.json`）
+- `claude/plugins/`：`status-bar`、`desktop-notify`、`mcp-hub`；根 `.claude-plugin/marketplace.json` 定义 `dawn-plugins` 市场
+- `antigravity/plugins/`：`status-bar`、`desktop-notify`、`mcp-hub`（原生 `plugin.json` + `hooks.json` / `mcp_config.json`）
 - `deepseek/plugins/`：`cost-overview`、`mcp-manager`、`skill-manager`，子目录内维护独立 [deepseek/AGENTS.md](deepseek/AGENTS.md)
 
 ## 项目约束
 
-- `claude/plugins/` 与 `antigravity/plugins/` 保持对称的双插件目录与统一命名规范；全仓 JS 逻辑统一运行在 Node.js（`>= 22.5`），不引入 Bun 打包或冗余安装壳。
+- `claude/plugins/` 与 `antigravity/plugins/` 保持对称的插件目录与统一命名规范；全仓 JS 逻辑统一运行在 Node.js（`>= 22.5`），不引入 Bun 打包或冗余安装壳。
 - 安装与原生构建测试必须在临时隔离目录运行，不得污染真实宿主配置。
 - 修改 `deepseek/` 时须一并遵守 [deepseek/AGENTS.md](deepseek/AGENTS.md)；DeepSeek 正式 Release 仅由 `deepseek-*-v*` 标签触发，未经授权不得打发布标签。
 

@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "langchain": {
+      "type": "http",
+      "url": "https://docs.langchain.com/mcp"
+    },
+    "langchain-ref": {
+      "type": "http",
+      "url": "https://reference.langchain.com/mcp"
+    },
+    "wechat-api": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/src/npx-run.mjs",
+        "-y",
+        "apifox-mcp-server@0.0.18",
+        "--site-id=4425884",
+        "--no-tool-suffix"
+      ]
+    }
+  }
+}

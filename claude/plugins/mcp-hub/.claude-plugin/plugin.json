@@ -1,0 +1,8 @@
+{
+  "name": "mcp-hub",
+  "version": "1.0.0",
+  "description": "Claude Code 通用 MCP 集合插件，统一打包并随插件启停维护常用 MCP 服务",
+  "author": {
+    "name": "Dawn"
+  }
+}
