@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | `claude/` | `status-bar`、`desktop-notify`、`mcp-hub` | 底部状态栏（含 DeepSeek 余额）、本机桌面通知、通用 MCP 集合（市场名 `dawn-plugins`） | [claude/README.md](claude/README.md) |
 | `antigravity/` | `status-bar`、`desktop-notify`、`mcp-hub` | 底部状态栏、原生插件桌面通知、通用 MCP 集合 | [antigravity/README.md](antigravity/README.md) |
-| `deepseek/` | `cost-overview`、`mcp-manager`、`skill-manager` | 费用概览、MCP 管理、技能管理（`@dawn0608/dsh-*`） | [deepseek/README.md](deepseek/README.md) |
+| `deepseek/` | `cost-overview`、`skill-manager` | 费用概览、技能管理（`@dawn0608/dsh-*`） | [deepseek/README.md](deepseek/README.md) |
 
 ## 配套通用技能（推荐一并安装）
 

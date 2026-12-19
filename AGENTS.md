@@ -29,7 +29,7 @@
 
 - `claude/plugins/`：`status-bar`、`desktop-notify`、`mcp-hub`；根 `.claude-plugin/marketplace.json` 定义 `dawn-plugins` 市场
 - `antigravity/plugins/`：`status-bar`、`desktop-notify`、`mcp-hub`（原生 `plugin.json` + `hooks.json` / `mcp_config.json`）
-- `deepseek/plugins/`：`cost-overview`、`mcp-manager`、`skill-manager`，子目录内维护独立 [deepseek/AGENTS.md](deepseek/AGENTS.md)
+- `deepseek/plugins/`：`cost-overview`、`skill-manager`，子目录内维护独立 [deepseek/AGENTS.md](deepseek/AGENTS.md)
 
 ## 项目约束
 

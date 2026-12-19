@@ -1,11 +1,10 @@
 # DeepSeek Harness 插件
 
-个人维护的 DeepSeek Harness 插件集合，包含三个独立插件，已发布到 npm：
+个人维护的 DeepSeek Harness 插件集合，包含两个独立插件，已发布到 npm：
 
 | 插件 | 说明 | 适用 DSH | npm 包 |
 | --- | --- | --- | --- |
 | [`cost-overview`](plugins/cost-overview/README.zh.md) | 在输入框下方查看当前会话的费用估算、模型明细和 DeepSeek API 账户余额 | `>=0.2.2-rc.1 <0.3.0` | `@dawn0608/dsh-cost-overview@1.0.8` |
-| [`mcp-manager`](plugins/mcp-manager/README.zh.md) | 在设置中查看当前 profile 的 STDIO 和 Streamable HTTP 服务，并启停可编辑条目 | `>=0.2.2-rc.1 <0.3.0` | `@dawn0608/dsh-mcp-manager@0.3.2` |
 | [`skill-manager`](plugins/skill-manager/README.zh.md) | 搜索和预览全局技能，阅读 Markdown 并查看原仓库 | `>=0.2.2-rc.1 <0.3.0` | `@dawn0608/dsh-skill-manager@0.4.3` |
 
 ## 安装、更新与卸载（AI 工具执行步骤）
@@ -17,7 +16,6 @@
 ```bash
 dsh plugin --profile desktop add \
   @dawn0608/dsh-cost-overview \
-  @dawn0608/dsh-mcp-manager \
   @dawn0608/dsh-skill-manager
 ```
 
@@ -32,7 +30,7 @@ node scripts/check-profile.mjs ~/.dsh/profiles/desktop
 ```bash
 npm ci
 npm run build
-dsh plugin --profile desktop add ./plugins/cost-overview ./plugins/mcp-manager ./plugins/skill-manager
+dsh plugin --profile desktop add ./plugins/cost-overview ./plugins/skill-manager
 ```
 
 ### 卸载
@@ -40,7 +38,6 @@ dsh plugin --profile desktop add ./plugins/cost-overview ./plugins/mcp-manager .
 ```bash
 dsh plugin --profile desktop remove \
   @dawn0608/dsh-cost-overview \
-  @dawn0608/dsh-mcp-manager \
   @dawn0608/dsh-skill-manager
 ```
 
@@ -55,7 +52,7 @@ npm test           # 运行全部插件测试
 npm run verify     # 插件构建、规范、测试，以及公共工具和模板验证
 ```
 
-包名统一为 `@dawn0608/dsh-<目录名>`，`npm run check` 会强制校验。`src/client/` 存放两个管理插件共用的宿主控件与文档样式，构建时内联进各插件；来源与许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+包名统一为 `@dawn0608/dsh-<目录名>`，`npm run check` 会强制校验。`src/client/` 存放插件共用的宿主控件与文档样式，构建时内联进各插件；来源与许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 新增插件
 

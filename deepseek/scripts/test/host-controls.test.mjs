@@ -3,15 +3,6 @@ import test from 'node:test';
 import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Button, Input, Tag } from '../../src/client/host-controls.js';
-import { Switch } from '../../src/client/host-switch.js';
-
-test('the local switch retains the native accessible state and disables writes', () => {
-  const html = renderToStaticMarkup(h(Switch, { checked: true, disabled: true, label: 'MCP', onChange() {} }));
-  assert.match(html, /role="switch"/);
-  assert.match(html, /aria-checked="true"/);
-  assert.match(html, /aria-label="MCP"/);
-  assert.match(html, /disabled=""/);
-});
 
 test('native controls preserve input attributes and do not create a nested button', () => {
   const html = renderToStaticMarkup(h(Input, { placeholder: 'Search', 'aria-label': 'Skills', value: 'test', onChange() {} }));
