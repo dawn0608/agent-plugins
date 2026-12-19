@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { extractAssistantText, extractErrorSummary, extractQuestionSummary, plainText } from '../src/redact.js';
 import { createNotificationTracker, isSubagentSession } from '../src/events.js';
 import { createSoundPlayer, DEFAULT_LOCAL_SOUND, readSoundBytes, resolveSound, soundMetadata } from '../src/sound.js';
@@ -146,14 +146,15 @@ test('sound resolution matches DESKTOP_NOTIFY_SOUND, macOS default, and afplay t
 
     // macOS default ChatGPT sound probe.
     const probed = [];
+    const expectedDefault = resolve(DEFAULT_LOCAL_SOUND);
     const defaultFound = resolveSound({
       env: {},
       platform: 'darwin',
-      exists: p => { probed.push(p); return p === DEFAULT_LOCAL_SOUND; },
+      exists: p => { probed.push(p); return p === expectedDefault; },
       stat: () => ({ isFile: () => true, size: 1024 }),
     });
-    assert.equal(defaultFound.file, DEFAULT_LOCAL_SOUND);
-    assert.ok(probed.includes(DEFAULT_LOCAL_SOUND));
+    assert.equal(defaultFound.file, expectedDefault);
+    assert.ok(probed.includes(expectedDefault));
 
     // afplay throttle avoids overlapping chimes within 250ms.
     let t = 1000;
