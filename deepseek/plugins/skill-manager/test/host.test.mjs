@@ -278,8 +278,14 @@ test('resolves provenance for symlinked skills inside ~/.agents/skills and suppo
   });
 });
 
-test('trims whitespace in DSH_AGENTS_HOME including tilde paths', async () => {
-  const { resolveAgentsHome } = await import('../src/index.js');
+test('trims whitespace in agentsHome / DSH_AGENTS_HOME including tilde paths and exposes volatile Config on Host entry', async () => {
+  const { resolveAgentsHome } = await import('../src/host.js');
+  const hostEntry = await import('../lib/index.js');
+  assert.equal(hostEntry.name, 'skill-manager');
+  assert.deepEqual(hostEntry.inject, ['agentPresets', 'connection', 'skills']);
+  assert.equal(Reflect.get(hostEntry.Config, Symbol.for('schemastery')), true);
+  assert.equal('resolveAgentsHome' in hostEntry, false, 'Host entry must only export Cordis Loader fields');
+
   const home = resolve('tester-home');
   assert.equal(resolveAgentsHome('   ', home), join(home, '.agents'));
   assert.equal(resolveAgentsHome('  ~  ', home), home);

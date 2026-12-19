@@ -1,8 +1,9 @@
 {
   "name": "@dawn0608/dsh-cost-overview",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "main": "./lib/index.js",
+  "icon": "./icon.svg",
   "description": "Estimate the current session cost and view model costs and the DeepSeek API balance below the composer.",
   "license": "MIT",
   "author": "dawn0608",
@@ -28,7 +29,7 @@
     "url": "https://github.com/dawn0608/agent-plugins/issues"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.4.0",
+    "dsh": ">=0.3.0-rc.1 <0.4.0",
     "node": ">=24"
   },
   "publishConfig": {
@@ -39,7 +40,8 @@
     "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
   },
   "files": [
     "lib",
@@ -57,13 +59,16 @@
     "prepack": "npm run build"
   },
   "dsh": {
+    "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
     "client": {
       "platform": "web",
-      "immediately": true,
       "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session",
         "@deepseek-ai/dsh-client-ui-conversation"
       ]
     }

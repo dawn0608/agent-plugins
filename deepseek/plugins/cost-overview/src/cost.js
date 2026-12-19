@@ -90,181 +90,318 @@ function emptyTokens() {
   return { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
 }
 
-/**
- * Create an incremental, price-independent cost accumulator for one Session.
- *
- * Raw token buckets (off-peak vs peak) and web tool counts are folded once per
- * event; `finalize(table, toolPrices)` prices those buckets against the latest
- * official price table in O(distinct models) without re-scanning the log.
- */
-export function createCostAccumulator() {
-  const rawModels = new Map();
-  const pendingCalls = new Map();
-  const toolCounts = { search: 0, fetch: 0 };
-  // The model a request series runs on: logged headers carry it, and a
-  // settled message refreshes it. Retired attempts have no route of their own.
-  let route;
+function nonNegativeNumber(value, label) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new TypeError(`cost-overview: invalid ${label}`);
+  }
+  return value;
+}
 
-  const record = (modelId, usage, time) => {
-    if (usage === null || typeof usage !== 'object') return;
-    const rawKey = String(modelId || '');
-    const index = isPeak(time) ? 1 : 0;
-    let entry = rawModels.get(rawKey);
-    if (entry === undefined) {
-      entry = { modelId: rawKey, calls: 0, buckets: [emptyTokens(), emptyTokens()] };
-      rawModels.set(rawKey, entry);
+function nonNegativeInteger(value, label) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new TypeError(`cost-overview: invalid ${label}`);
+  }
+  return value;
+}
+
+function parseTokens(value, label) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError(`cost-overview: invalid ${label}`);
+  }
+  return {
+    uncached: nonNegativeNumber(value.uncached, `${label}.uncached`),
+    cacheRead: nonNegativeNumber(value.cacheRead, `${label}.cacheRead`),
+    cacheWrite: nonNegativeNumber(value.cacheWrite, `${label}.cacheWrite`),
+    output: nonNegativeNumber(value.output, `${label}.output`),
+  };
+}
+
+/** Initial plain-JSON projection state for an empty Session log. */
+export function initCostState() {
+  return {
+    models: {},
+    pendingCalls: {},
+    toolCounts: { search: 0, fetch: 0 },
+    route: null,
+  };
+}
+
+/** Validate a persisted checkpoint row before seeding the fold. */
+export function parseCostState(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('cost-overview: projection state must be an object');
+  }
+  if (value.models === null || typeof value.models !== 'object' || Array.isArray(value.models)) {
+    throw new TypeError('cost-overview: invalid models map');
+  }
+  const models = {};
+  for (const [key, entry] of Object.entries(value.models)) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry) || !Array.isArray(entry.buckets) || entry.buckets.length !== 2) {
+      throw new TypeError(`cost-overview: invalid model entry ${key}`);
     }
-    entry.calls += 1;
-    const bucket = entry.buckets[index];
-    bucket.uncached += count(usage.inputTokens);
-    bucket.cacheRead += count(usage.cacheReadTokens);
-    bucket.cacheWrite += count(usage.cacheWriteTokens);
-    bucket.output += count(usage.outputTokens);
+    models[key] = {
+      modelId: typeof entry.modelId === 'string' ? entry.modelId : key,
+      calls: nonNegativeInteger(entry.calls, `models.${key}.calls`),
+      buckets: [
+        parseTokens(entry.buckets[0], `models.${key}.buckets[0]`),
+        parseTokens(entry.buckets[1], `models.${key}.buckets[1]`),
+      ],
+    };
+  }
+  if (value.pendingCalls === null || typeof value.pendingCalls !== 'object' || Array.isArray(value.pendingCalls)) {
+    throw new TypeError('cost-overview: invalid pendingCalls map');
+  }
+  const pendingCalls = {};
+  for (const [callId, call] of Object.entries(value.pendingCalls)) {
+    if (call === null || typeof call !== 'object' || Array.isArray(call)) {
+      throw new TypeError(`cost-overview: invalid pending call ${callId}`);
+    }
+    if (call.name !== 'web_search' && call.name !== 'web_fetch') {
+      throw new TypeError(`cost-overview: invalid pending call tool ${callId}`);
+    }
+    pendingCalls[callId] = {
+      name: call.name,
+      units: nonNegativeInteger(call.units, `pendingCalls.${callId}.units`),
+    };
+  }
+  if (value.toolCounts === null || typeof value.toolCounts !== 'object' || Array.isArray(value.toolCounts)) {
+    throw new TypeError('cost-overview: invalid toolCounts');
+  }
+  const toolCounts = {
+    search: nonNegativeInteger(value.toolCounts.search, 'toolCounts.search'),
+    fetch: nonNegativeInteger(value.toolCounts.fetch, 'toolCounts.fetch'),
+  };
+  let route = null;
+  if (value.route !== null && value.route !== undefined) {
+    if (typeof value.route !== 'object' || Array.isArray(value.route) || typeof value.route.model !== 'string' || value.route.model === '') {
+      throw new TypeError('cost-overview: invalid route');
+    }
+    route = {
+      provider: typeof value.route.provider === 'string' ? value.route.provider : '',
+      model: value.route.model,
+    };
+  }
+  return { models, pendingCalls, toolCounts, route };
+}
+
+function recordUsage(state, modelId, usage, time, nextRoute = state.route) {
+  if (usage === null || typeof usage !== 'object') {
+    if (nextRoute === state.route) return state;
+    return { ...state, route: nextRoute };
+  }
+  const rawKey = String(modelId || '');
+  const index = isPeak(time) ? 1 : 0;
+  const previous = state.models[rawKey];
+  const prevBuckets = previous ? previous.buckets : [emptyTokens(), emptyTokens()];
+  const prevBucket = prevBuckets[index];
+  const nextBucket = {
+    uncached: prevBucket.uncached + count(usage.inputTokens),
+    cacheRead: prevBucket.cacheRead + count(usage.cacheReadTokens),
+    cacheWrite: prevBucket.cacheWrite + count(usage.cacheWriteTokens),
+    output: prevBucket.output + count(usage.outputTokens),
+  };
+  const nextBuckets = index === 0 ? [nextBucket, prevBuckets[1]] : [prevBuckets[0], nextBucket];
+  return {
+    ...state,
+    route: nextRoute,
+    models: {
+      ...state.models,
+      [rawKey]: {
+        modelId: rawKey,
+        calls: (previous ? previous.calls : 0) + 1,
+        buckets: nextBuckets,
+      },
+    },
+  };
+}
+
+/**
+ * Pure, synchronous projection transition: returns the exact same state
+ * reference for uninteresting events so `Object.is` skips downstream work.
+ */
+export function applyCostEvent(state, event) {
+  if (event === null || typeof event !== 'object') return state;
+
+  if (event.type === 'request/header') {
+    const config = event.data && event.data.header && event.data.header.config;
+    if (config && typeof config.model === 'string' && config.model !== '') {
+      const provider = String(config.provider || '');
+      if (state.route !== null && state.route.provider === provider && state.route.model === config.model) {
+        return state;
+      }
+      return { ...state, route: { provider, model: config.model } };
+    }
+    return state;
+  }
+
+  if (event.type === 'tool/call') {
+    const data = event.data || {};
+    const name = data.name;
+    if (name !== 'web_search' && name !== 'web_fetch') return state;
+    if (typeof data.callId !== 'string' || data.callId === '') return state;
+    const units = searchUnits(name, data.arguments);
+    return {
+      ...state,
+      pendingCalls: {
+        ...state.pendingCalls,
+        [data.callId]: { name, units },
+      },
+    };
+  }
+
+  if (event.type === 'tool/result') {
+    const message = (event.data && event.data.message) || {};
+    const callId = message.toolCallId;
+    if (typeof callId !== 'string' || callId === '') return state;
+    if (!Object.hasOwn(state.pendingCalls, callId)) return state;
+    const call = state.pendingCalls[callId];
+    const nextPending = { ...state.pendingCalls };
+    delete nextPending[callId];
+    if (message.isError === true || event.data?.error) {
+      return { ...state, pendingCalls: nextPending };
+    }
+    const nextCounts = call.name === 'web_fetch'
+      ? { search: state.toolCounts.search, fetch: state.toolCounts.fetch + call.units }
+      : { search: state.toolCounts.search + call.units, fetch: state.toolCounts.fetch };
+    return { ...state, pendingCalls: nextPending, toolCounts: nextCounts };
+  }
+
+  // A retired attempt (retry, failure, interruption) is billed too, and its
+  // usage lives in the recorded stream rather than in a settled message.
+  if (event.type === 'assistant/attempt') {
+    const usage = streamUsage(event.data && event.data.stream);
+    if (usage === undefined) return state;
+    return recordUsage(state, state.route === null ? undefined : state.route.model, usage, event.time);
+  }
+
+  // Compaction is a separate model call; its summary carries its own usage.
+  if (event.type === 'compaction/summary') {
+    const data = event.data || {};
+    if (data.usage === undefined) return state;
+    const model = typeof data.model === 'string' && data.model !== '' ? data.model : undefined;
+    return recordUsage(state, model, data.usage, event.time);
+  }
+
+  if (event.type !== 'assistant/message') return state;
+
+  const data = event.data || {};
+  const source = (data.message && data.message.source) || {};
+  const sourceModel = typeof source.model === 'string' && source.model !== '' ? source.model : undefined;
+  const nextRoute = sourceModel !== undefined
+    ? { provider: String(source.provider || ''), model: sourceModel }
+    : state.route;
+  const usage = data.usage !== undefined ? data.usage : streamUsage(data.stream);
+  return recordUsage(
+    state,
+    sourceModel !== undefined ? sourceModel : (state.route === null ? undefined : state.route.model),
+    usage,
+    event.time,
+    nextRoute,
+  );
+}
+
+/** Price a folded cost projection state against the latest official price table. */
+export function priceCostState(state, table, toolPrices) {
+  if (table === null || typeof table !== 'object') {
+    throw new TypeError('cost-overview: a parsed price table is required');
+  }
+  const prices = toolPrices === null || typeof toolPrices !== 'object' ? {} : toolPrices;
+  const priceOf = name => {
+    const value = name === 'web_fetch' ? prices.fetch : prices.search;
+    return Number.isFinite(value) ? value : 0;
   };
 
-  function push(event) {
-    if (event === null || typeof event !== 'object') return;
+  const models = new Map();
+  const unknownModels = new Set();
+  let modelCost = 0;
+  let calls = 0;
+  let pricedCalls = 0;
 
-    if (event.type === 'request/header') {
-      const config = event.data && event.data.header && event.data.header.config;
-      if (config && typeof config.model === 'string' && config.model !== '') {
-        route = { provider: String(config.provider || ''), model: config.model };
-      }
-      return;
+  for (const rawEntry of Object.values(state.models)) {
+    const resolved = resolveModel(rawEntry.modelId, table);
+    if (resolved.unknown) unknownModels.add(rawEntry.modelId);
+
+    const off = rawEntry.buckets[0];
+    const peak = rawEntry.buckets[1];
+    const offpeakAmount = resolved.unknown ? null : (
+      off.uncached * resolved.miss[0]
+      + off.cacheRead * resolved.hit[0]
+      + off.cacheWrite * resolved.miss[0]
+      + off.output * resolved.output[0]
+    ) / 1e6;
+    const peakAmount = resolved.unknown ? null : (
+      peak.uncached * resolved.miss[1]
+      + peak.cacheRead * resolved.hit[1]
+      + peak.cacheWrite * resolved.miss[1]
+      + peak.output * resolved.output[1]
+    ) / 1e6;
+    const amount = resolved.unknown ? null : offpeakAmount + peakAmount;
+
+    if (amount !== null) {
+      modelCost += amount;
+      pricedCalls += rawEntry.calls;
     }
+    calls += rawEntry.calls;
 
-    if (event.type === 'tool/call') {
-      const data = event.data || {};
-      const name = data.name;
-      if (name !== 'web_search' && name !== 'web_fetch') return;
-      if (typeof data.callId !== 'string' || data.callId === '') return;
-      pendingCalls.set(data.callId, { name, units: searchUnits(name, data.arguments) });
-      return;
+    const entry = models.get(resolved.key) || {
+      key: resolved.key,
+      label: resolved.label,
+      prices: resolved.unknown ? null : { hit: resolved.hit, miss: resolved.miss, output: resolved.output },
+      calls: 0,
+      cost: resolved.unknown ? null : 0,
+      peakCost: resolved.unknown ? null : 0,
+      offpeakCost: resolved.unknown ? null : 0,
+      tokens: emptyTokens(),
+    };
+    entry.calls += rawEntry.calls;
+    if (amount !== null) {
+      entry.cost += amount;
+      entry.offpeakCost += offpeakAmount;
+      entry.peakCost += peakAmount;
     }
-
-    if (event.type === 'tool/result') {
-      const message = (event.data && event.data.message) || {};
-      if (typeof message.toolCallId !== 'string' || message.toolCallId === '') return;
-      const call = pendingCalls.get(message.toolCallId);
-      if (call === undefined) return;
-      pendingCalls.delete(message.toolCallId);
-      if (message.isError === true || event.data?.error) return;
-      if (call.name === 'web_fetch') toolCounts.fetch += call.units;
-      else toolCounts.search += call.units;
-      return;
-    }
-
-    // A retired attempt (retry, failure, interruption) is billed too, and its
-    // usage lives in the recorded stream rather than in a settled message.
-    if (event.type === 'assistant/attempt') {
-      const usage = streamUsage(event.data && event.data.stream);
-      if (usage !== undefined) record(route === undefined ? undefined : route.model, usage, event.time);
-      return;
-    }
-
-    // Compaction is a separate model call; its summary carries its own usage.
-    if (event.type === 'compaction/summary') {
-      const data = event.data || {};
-      if (data.usage !== undefined) {
-        const model = typeof data.model === 'string' && data.model !== '' ? data.model : undefined;
-        record(model, data.usage, event.time);
-      }
-      return;
-    }
-
-    if (event.type !== 'assistant/message') return;
-
-    const data = event.data || {};
-    const source = (data.message && data.message.source) || {};
-    const sourceModel = typeof source.model === 'string' && source.model !== '' ? source.model : undefined;
-    if (sourceModel !== undefined) {
-      route = { provider: String(source.provider || ''), model: sourceModel };
-    }
-    record(sourceModel !== undefined ? sourceModel : (route === undefined ? undefined : route.model), data.usage, event.time);
+    entry.tokens.uncached += off.uncached + peak.uncached;
+    entry.tokens.cacheRead += off.cacheRead + peak.cacheRead;
+    entry.tokens.cacheWrite += off.cacheWrite + peak.cacheWrite;
+    entry.tokens.output += off.output + peak.output;
+    models.set(resolved.key, entry);
   }
 
-  function finalize(table, toolPrices) {
-    if (table === null || typeof table !== 'object') {
-      throw new TypeError('cost-overview: a parsed price table is required');
-    }
-    const prices = toolPrices === null || typeof toolPrices !== 'object' ? {} : toolPrices;
-    const priceOf = name => {
-      const value = name === 'web_fetch' ? prices.fetch : prices.search;
-      return Number.isFinite(value) ? value : 0;
-    };
+  const toolRequests = state.toolCounts.search + state.toolCounts.fetch;
+  const toolCost = state.toolCounts.search * priceOf('web_search') + state.toolCounts.fetch * priceOf('web_fetch');
 
-    const models = new Map();
-    const unknownModels = new Set();
-    let modelCost = 0;
-    let calls = 0;
-    let pricedCalls = 0;
+  return {
+    pricingStatus: unknownModels.size === 0 ? 'complete' : pricedCalls > 0 || toolRequests > 0 ? 'partial' : 'unpriced',
+    total: unknownModels.size === 0 ? modelCost + toolCost : null,
+    knownSubtotal: modelCost + toolCost,
+    modelCost: unknownModels.size === 0 ? modelCost : null,
+    toolCost,
+    toolRequests,
+    calls,
+    models: [...models.values()],
+    unknownModels: [...unknownModels],
+  };
+}
 
-    for (const rawEntry of rawModels.values()) {
-      const resolved = resolveModel(rawEntry.modelId, table);
-      if (resolved.unknown) unknownModels.add(rawEntry.modelId);
+/** Host-only DSH Session Projection definition registered on `ctx.sessionProjections`. */
+export const costProjectionDefinition = {
+  key: 'costOverviewAccumulator',
+  stateVersion: 1,
+  stateSchema: { parse: parseCostState },
+  init: () => initCostState(),
+  apply: applyCostEvent,
+};
 
-      const off = rawEntry.buckets[0];
-      const peak = rawEntry.buckets[1];
-      const offpeakAmount = resolved.unknown ? null : (
-        off.uncached * resolved.miss[0]
-        + off.cacheRead * resolved.hit[0]
-        + off.cacheWrite * resolved.miss[0]
-        + off.output * resolved.output[0]
-      ) / 1e6;
-      const peakAmount = resolved.unknown ? null : (
-        peak.uncached * resolved.miss[1]
-        + peak.cacheRead * resolved.hit[1]
-        + peak.cacheWrite * resolved.miss[1]
-        + peak.output * resolved.output[1]
-      ) / 1e6;
-      const amount = resolved.unknown ? null : offpeakAmount + peakAmount;
-
-      if (amount !== null) {
-        modelCost += amount;
-        pricedCalls += rawEntry.calls;
-      }
-      calls += rawEntry.calls;
-
-      const entry = models.get(resolved.key) || {
-        key: resolved.key,
-        label: resolved.label,
-        prices: resolved.unknown ? null : { hit: resolved.hit, miss: resolved.miss, output: resolved.output },
-        calls: 0,
-        cost: resolved.unknown ? null : 0,
-        peakCost: resolved.unknown ? null : 0,
-        offpeakCost: resolved.unknown ? null : 0,
-        tokens: emptyTokens(),
-      };
-      entry.calls += rawEntry.calls;
-      if (amount !== null) {
-        entry.cost += amount;
-        entry.offpeakCost += offpeakAmount;
-        entry.peakCost += peakAmount;
-      }
-      entry.tokens.uncached += off.uncached + peak.uncached;
-      entry.tokens.cacheRead += off.cacheRead + peak.cacheRead;
-      entry.tokens.cacheWrite += off.cacheWrite + peak.cacheWrite;
-      entry.tokens.output += off.output + peak.output;
-      models.set(resolved.key, entry);
-    }
-
-    const toolRequests = toolCounts.search + toolCounts.fetch;
-    const toolCost = toolCounts.search * priceOf('web_search') + toolCounts.fetch * priceOf('web_fetch');
-
-    return {
-      pricingStatus: unknownModels.size === 0 ? 'complete' : pricedCalls > 0 || toolRequests > 0 ? 'partial' : 'unpriced',
-      total: unknownModels.size === 0 ? modelCost + toolCost : null,
-      knownSubtotal: modelCost + toolCost,
-      modelCost: unknownModels.size === 0 ? modelCost : null,
-      toolCost,
-      toolRequests,
-      calls,
-      models: [...models.values()],
-      unknownModels: [...unknownModels],
-    };
-  }
-
-  return { push, finalize };
+/** Stateful accumulator wrapper around the pure projection fold. */
+export function createCostAccumulator() {
+  let state = initCostState();
+  return {
+    push(event) {
+      state = applyCostEvent(state, event);
+    },
+    finalize(table, toolPrices) {
+      return priceCostState(state, table, toolPrices);
+    },
+  };
 }
 
 /**
@@ -279,9 +416,9 @@ export function foldCost(events, table, toolPrices) {
   if (table === null || typeof table !== 'object') {
     throw new TypeError('cost-overview: a parsed price table is required');
   }
-  const accumulator = createCostAccumulator();
-  for (const event of events) accumulator.push(event);
-  return accumulator.finalize(table, toolPrices);
+  let state = initCostState();
+  for (const event of events) state = applyCostEvent(state, event);
+  return priceCostState(state, table, toolPrices);
 }
 
 function count(value) {

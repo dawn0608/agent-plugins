@@ -21,7 +21,7 @@ dsh plugin --profile <profile> add ./plugins/<name>
 
 ## 环境要求与限制
 
-要求 Node.js 24 和 DeepSeek Harness `>=0.2.2-rc.1 <0.4.0`。模板为私有包，仅在准备公开发布时移除 `"private": true`。凭据保留在服务端。
+要求 Node.js 24 和 DeepSeek Harness `>=0.3.0-rc.1 <0.4.0`。模板为私有包，仅在准备公开发布时移除 `"private": true`。凭据保留在服务端。
 
 ## 开发
 

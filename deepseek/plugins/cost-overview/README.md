@@ -1,4 +1,4 @@
-# Cost Overview
+# Cost overview
 
 ## Features
 
@@ -20,7 +20,7 @@ Click the pill to open the breakdown. Press Escape, click outside the panel, or 
 
 The client reads through the authenticated connection when the session or token counts change, when you open the panel, every five minutes while visible, and when the tab becomes visible. The host caches balance reads for one minute.
 
-Balance settings come from the host's `llm-deepseek` route. The `apiKeyEnv` setting names the key to resolve through the host credential service or launch environment. The `baseURL` setting supplies the endpoint for `GET <baseURL>/user/balance`. The launch-environment fallbacks are `COST_OVERVIEW_API_KEY_ENV` and `DEEPSEEK_BASE_URL`, which default to `DEEPSEEK_API_KEY` and `https://api.deepseek.com`.
+Balance settings come from the plugin's live `apiKeyEnv` configuration (editable in **Plugins → Cost overview** or `cordis.patch.yml`) and the host's `llm-deepseek` route. When `apiKeyEnv` is empty, it falls back to `llm-deepseek` settings, `COST_OVERVIEW_API_KEY_ENV`, and finally `DEEPSEEK_API_KEY`. The `baseURL` comes from `llm-deepseek` or `DEEPSEEK_BASE_URL` (default `https://api.deepseek.com`) for `GET <baseURL>/user/balance`.
 
 ### How costs are calculated
 
@@ -36,7 +36,7 @@ The host reads model prices from the official page. It refreshes a successful ta
 
 ## Requirements and limitations
 
-- DSH `>=0.2.2-rc.1 <0.4.0` and Node.js 24 or later for local development.
+- DSH `>=0.3.0-rc.1 <0.4.0` and Node.js 24 or later for local development.
 - The event timestamp may land in a different price window from the provider's request time. Weekday statutory holidays use the normal weekday rates.
 - Title generation, child sessions, and Messages API web search are excluded. The web tool reports one result per call, so a Search call reported as failed contributes zero requests, even if some queries succeeded upstream.
 - Session history outside the live host may be unavailable. Balance requires an API key route. A session using DeepSeek account sign-in may show a missing API key.
@@ -46,4 +46,4 @@ The host reads model prices from the official page. It refreshes a successful ta
 
 From the repository root, run `npm test -w @dawn0608/dsh-cost-overview` for the plugin tests and `npm run verify` for the full repository check. The build turns `src/index.js` and `src/client/index.js` into `lib/index.js` and `lib/client.js`. After a local rebuild, restart DSH to load the build output.
 
-The host registers `GET /api/cost-overview/state?session=<id>` on the DSH connection. The client uses the relative URL `api/cost-overview/state`. The response contains balance, cost, and pricing status. The panel uses DSH theme tokens and adapts the native statistics panel placement from DSH 0.2.2-rc.1 under the packaged [MIT license](LICENSE).
+The host registers a Host-only `sessionProjections` unit (`costOverviewAccumulator`) and exposes `GET /api/cost-overview/state?session=<id>` on the DSH connection. The client uses the relative URL `api/cost-overview/state` and exports compiled styles through `meta().stylesheets`. The panel uses DSH theme tokens and adapts the native statistics panel placement under the packaged MIT license.

@@ -41,12 +41,18 @@ function inspectSoundFile(filePath, { exists = existsSync, stat = statSync } = {
 }
 
 export function resolveSound({
+  configuredPath = '',
   env = process.env,
   platform = process.platform,
   exists = existsSync,
   stat = statSync,
 } = {}) {
   const hostPlayable = platform === 'darwin';
+  const configured = typeof configuredPath === 'string' ? configuredPath.trim() : '';
+  if (configured !== '') {
+    const found = inspectSoundFile(configured, { exists, stat });
+    return found ? { ...found, hostPlayable } : null;
+  }
   const explicit = typeof env?.DESKTOP_NOTIFY_SOUND === 'string' ? env.DESKTOP_NOTIFY_SOUND.trim() : '';
   if (explicit !== '') {
     const found = inspectSoundFile(explicit, { exists, stat });

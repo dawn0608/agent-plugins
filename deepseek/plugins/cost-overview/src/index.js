@@ -1,19 +1,15 @@
 /**
  * Host half of the cost-overview bundle.
  *
- * Two facts shape this half:
- *
- * 1. DeepSeek publishes prices, not a bill. `GET /user/balance` reports the
- *    account's money. The session cost is calculated from each logged call's
- *    usage and the published unit prices for its recorded time window.
- * 2. The browser cannot read the balance itself: the key lives with the Host.
- *
- * The result is served on the authenticated connection's Fetch route so
- * both the browser and the desktop carrier use the same transport.
+ * Registers a Host-only `sessionProjections` unit (`costOverviewAccumulator`)
+ * so DeepSeek Harness drives incremental folding and persists checkpoints
+ * automatically, resolves the DeepSeek API key on the Host, and serves state
+ * over the authenticated connection Fetch route.
  */
+import Schema from '@deepseek-ai/schemastery';
 import { readFileSync } from 'node:fs';
 import { DOCS_URL, MODEL_LABELS, TOOL_PRICE_FALLBACK, parsePricing, pricingTtl } from './pricing.js';
-import { createCostAccumulator } from './cost.js';
+import { costProjectionDefinition, priceCostState } from './cost.js';
 import { isHttpUrl, normalizeBase, walletsOf } from './balance.js';
 
 const CHANNEL_PATH = '/api/cost-overview/state';
@@ -29,13 +25,27 @@ const SUCCESS_CACHE_MS = 60000;
 const FAILURE_CACHE_MS = 60000;
 const CONFIG_CACHE_MS = 30000;
 const COST_CACHE_LIMIT = 16;
-const TRACKER_CACHE_LIMIT = 64;
 
-export const inject = ['connection'];
+export const name = 'cost-overview';
+export const inject = ['connection', 'sessionProjections'];
+export const Config = Schema.object({
+  apiKeyEnv: Schema.string()
+    .default('')
+    .description('Optional environment variable or credential name holding the DeepSeek API key.')
+    .volatile(),
+});
 
-export function apply(ctx) {
+function readVolatileString(field) {
+  const value = typeof field?.get === 'function' ? field.get() : field;
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+export async function apply(ctx, pluginConfig) {
   const lifecycle = new AbortController();
   ctx.effect(() => () => lifecycle.abort(), 'cost-overview: upstream requests');
+
+  const costHandle = await ctx.sessionProjections.register(costProjectionDefinition);
+
   /** The only price table in play: `table` stays undefined until the page parses. */
   let pricing = {
     table: undefined,
@@ -48,6 +58,13 @@ export function apply(ctx) {
   let cachedConfig;
   let cachedBalance;
   let balanceInflight;
+
+  if (typeof ctx.on === 'function') {
+    ctx.on('loader/volatile-update', () => {
+      cachedConfig = undefined;
+      cachedBalance = undefined;
+    });
+  }
 
   /**
    * Re-read the published table at most once a day; a bad parse keeps the old
@@ -83,9 +100,15 @@ export function apply(ctx) {
     return pricingInflight;
   }
 
-  /** Read the DeepSeek route's own `apiKeyEnv` and `baseURL` from live settings. */
+  /** Read the DeepSeek route's `apiKeyEnv` and `baseURL` from plugin config and live settings. */
   async function resolveConfig({ fresh = false } = {}) {
-    if (!fresh && cachedConfig !== undefined && Date.now() - cachedConfig.at < CONFIG_CACHE_MS) {
+    const configuredEnv = readVolatileString(pluginConfig?.apiKeyEnv);
+    if (
+      !fresh
+      && cachedConfig !== undefined
+      && cachedConfig.configuredEnv === configuredEnv
+      && Date.now() - cachedConfig.at < CONFIG_CACHE_MS
+    ) {
       return cachedConfig.value;
     }
     let apiKeyEnv = process.env.COST_OVERVIEW_API_KEY_ENV || DEFAULT_API_KEY_ENV;
@@ -101,11 +124,12 @@ export function apply(ctx) {
       const value = (exact || fallback || {}).value;
       if (value && typeof value.apiKeyEnv === 'string' && value.apiKeyEnv !== '') apiKeyEnv = value.apiKeyEnv;
       if (value && typeof value.baseURL === 'string' && value.baseURL !== '') baseURL = value.baseURL;
-    } catch (error) {
+    } catch {
       // Settings are optional here: the defaults still resolve an environment key.
     }
+    if (configuredEnv !== '') apiKeyEnv = configuredEnv;
     const value = { apiKeyEnv, baseURL: normalizeBase(baseURL, DEFAULT_BASE_URL) };
-    cachedConfig = { at: Date.now(), value };
+    cachedConfig = { at: Date.now(), configuredEnv, value };
     return value;
   }
 
@@ -117,7 +141,7 @@ export function apply(ctx) {
         const resolved = await credentials.resolve(apiKeyEnv);
         if (resolved && typeof resolved.value === 'string' && resolved.value !== '') return resolved.value;
       }
-    } catch (error) {
+    } catch {
       // Fall through to the launch environment.
     }
     const ambient = process.env[apiKeyEnv];
@@ -172,7 +196,8 @@ export function apply(ctx) {
 
   async function balance({ bypassFailureCache = false } = {}) {
     const now = Date.now();
-    if (cachedBalance !== undefined) {
+    const configuredEnv = readVolatileString(pluginConfig?.apiKeyEnv);
+    if (cachedBalance !== undefined && cachedBalance.configuredEnv === configuredEnv) {
       if (cachedBalance.value.ok === true) {
         if (now - cachedBalance.at < SUCCESS_CACHE_MS) return cachedBalance.value;
       } else if (cachedBalance.value.reason !== 'missing-key' && !bypassFailureCache) {
@@ -180,14 +205,16 @@ export function apply(ctx) {
       }
     }
     if (balanceInflight !== undefined) return balanceInflight;
-    const freshConfig = bypassFailureCache || cachedBalance?.value?.ok === false;
+    const freshConfig = bypassFailureCache
+      || cachedBalance?.value?.ok === false
+      || cachedBalance?.configuredEnv !== configuredEnv;
     balanceInflight = readBalance({ freshConfig })
       .then(value => {
         if (value.reason === 'missing-key') {
           cachedBalance = undefined;
           cachedConfig = undefined;
         } else {
-          cachedBalance = { at: Date.now(), value };
+          cachedBalance = { at: Date.now(), configuredEnv, value };
         }
         return value;
       })
@@ -199,8 +226,6 @@ export function apply(ctx) {
 
   /** LRU cache of priced session results keyed by sessionId. */
   const costCache = new Map();
-  /** Incremental per-session event accumulators maintained via `session/event`. */
-  const trackers = new Map();
 
   function touchLru(map, key, value, limit) {
     map.delete(key);
@@ -212,26 +237,8 @@ export function apply(ctx) {
   }
 
   if (typeof ctx.on === 'function') {
-    ctx.on('session/event', (session, event) => {
-      if (!session || typeof session.id !== 'string' || !event) return;
-      const seq = event.seq;
-      if (typeof seq !== 'number') return;
-      const existing = trackers.get(session.id);
-      if (existing !== undefined && existing.session === session) {
-        if (seq === existing.lastSeq + 1) {
-          existing.acc.push(event);
-          existing.lastSeq = seq;
-          touchLru(trackers, session.id, existing, TRACKER_CACHE_LIMIT);
-        }
-      } else if (seq === 0) {
-        const tracker = { session, acc: createCostAccumulator(), lastSeq: 0 };
-        tracker.acc.push(event);
-        touchLru(trackers, session.id, tracker, TRACKER_CACHE_LIMIT);
-      }
-    });
     ctx.on('session/disposed', session => {
       if (!session || typeof session.id !== 'string') return;
-      trackers.delete(session.id);
       costCache.delete(session.id);
     });
   }
@@ -242,16 +249,16 @@ export function apply(ctx) {
    */
   function selectionOf(session) {
     try {
-      const projections = ctx.get('sessionProjections');
-      if (projections && typeof projections.snapshot === 'function') {
-        const state = projections.snapshot(session, ['modelSelection'])?.values?.modelSelection;
+      const projections = ctx.sessionProjections;
+      if (projections && typeof projections.getProjections === 'function') {
+        const state = projections.getProjections(session, ['modelSelection'])?.values?.modelSelection;
         const chosen = state === undefined || state === null ? undefined : (state.next || state.pending || state.lastUsed);
         if (chosen && typeof chosen.model === 'string' && chosen.model !== '') {
           return { provider: String(chosen.provider || ''), model: chosen.model };
         }
       }
-    } catch (error) {
-      // No projection registry: fall through to the Host default.
+    } catch {
+      // Optional projection key: fall through to the Host default.
     }
     try {
       const defaults = ctx.get('agentDefaultModel');
@@ -261,45 +268,13 @@ export function apply(ctx) {
       if (value && typeof value.model === 'string' && value.model !== '') {
         return { provider: String(value.provider || ''), model: value.model };
       }
-    } catch (error) {
+    } catch {
       // This composition has no default selection.
     }
     return undefined;
   }
 
-  /** Ensure the session's incremental accumulator is hydrated up to `session.seq`. */
-  function trackerFor(sessionId, session) {
-    let tracker = trackers.get(sessionId);
-    if (tracker === undefined || tracker.session !== session) {
-      tracker = { session, acc: createCostAccumulator(), lastSeq: -1 };
-    }
-    const targetSeq = (Number(session.seq) || 0) - 1;
-    if (tracker.lastSeq < targetSeq && typeof session.snapshotEvents === 'function') {
-      const fromSeq = tracker.lastSeq + 1;
-      const slice = session.snapshotEvents(fromSeq, session.seq);
-      if (Array.isArray(slice)) {
-        const hasSeq = slice.length > 0 && typeof slice[0]?.seq === 'number';
-        if (hasSeq) {
-          for (const event of slice) {
-            if (typeof event?.seq === 'number' && event.seq > tracker.lastSeq) {
-              tracker.acc.push(event);
-              tracker.lastSeq = event.seq;
-            }
-          }
-        } else {
-          const start = slice.length >= session.seq ? fromSeq : 0;
-          for (let index = start; index < slice.length; index += 1) {
-            tracker.acc.push(slice[index]);
-          }
-          tracker.lastSeq = targetSeq;
-        }
-      }
-    }
-    touchLru(trackers, sessionId, tracker, TRACKER_CACHE_LIMIT);
-    return tracker;
-  }
-
-  /** Price one Session from its durable log, one logged model call at a time. */
+  /** Price one Session from its registered projection state. */
   function costOf(sessionId) {
     if (pricing.table === undefined) {
       return { ok: false, reason: pricing.error === undefined ? 'price-pending' : 'price-failed' };
@@ -320,8 +295,8 @@ export function apply(ctx) {
       return cached.value;
     }
 
-    const tracker = trackerFor(sessionId, session);
-    const folded = tracker.acc.finalize(pricing.table, pricing.toolPrices);
+    const foldedState = costHandle.stateOf(session);
+    const folded = priceCostState(foldedState, pricing.table, pricing.toolPrices);
     const selection = folded.models.length === 0 ? selectionOf(session) : undefined;
     const value = {
       ok: true,

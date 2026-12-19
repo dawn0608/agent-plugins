@@ -58,11 +58,21 @@ function createSubscribable(initial) {
   };
 }
 
-test('client bundle registers package name, mounts into notifications slot, and renders minimal native host-controls', () => {
+test('client bundle registers package name, exposes meta().stylesheets, mounts into notifications slot, and renders minimal native host-controls', () => {
   const { loaded, mod } = loadBuiltClient();
   assert.equal(loaded.id, pkg.name);
+  assert.equal(mod.name, 'desktop-notify');
   assert.equal(typeof mod.apply, 'function');
   assert.deepEqual([...mod.inject], ['slots', 'locale']);
+  assert.equal(typeof loaded.meta, 'function');
+  const sheets = loaded.meta().stylesheets;
+  assert.deepEqual(Object.keys(sheets), [
+    'shared/host-controls.css',
+    'shared/host-switch.css',
+    'client/style.css',
+  ]);
+  assert.match(sheets['shared/host-switch.css'].text(), /\.dshui_switch_switch/);
+  assert.match(sheets['client/style.css'].text(), /\.dshntf_row/);
 
   const registered = [];
   const ctx = {
@@ -88,7 +98,8 @@ test('client bundle registers package name, mounts into notifications slot, and 
   assert.equal(registered.length, 1);
   assert.equal(registered[0].options.name, 'settings.general.group.notifications.item');
   assert.equal(registered[0].options.id, 'desktop-notify');
-  assert.equal(registered[0].options.registrant, pkg.name);
+  assert.equal(registered[0].options.locale, 'desktop-notify');
+  assert.equal(registered[0].options.registrant, undefined);
 
   // Settings component reuses host-controls Switch/Button/Tag and renders exactly 3 rows (no event-type toggles).
   const prefsStore = createPrefsStore(createMemoryStorage());
@@ -221,6 +232,7 @@ test('notifyController plays shared sound without double-beeping, ignores ordina
 
   const fetchImpl = async (url, init) => {
     if (url === 'api/desktop-notify/sound/play' && init?.method === 'POST') {
+      assert.equal(init?.headers?.['x-dsh-desktop-notify'], '1');
       hostSoundFallbackCalls += 1;
       return { ok: true, json: async () => ({ ok: true }) };
     }

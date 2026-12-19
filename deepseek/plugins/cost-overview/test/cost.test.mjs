@@ -336,3 +336,28 @@ test('incremental accumulator matches foldCost and supports re-pricing with upda
   };
   close(acc.finalize(doubledTable, toolPrices).modelCost, (5.02 + 10.04) * 2);
 });
+
+test('projection definition keeps Object.is identity for unrelated events, supports stream usage fallback, and validates checkpoints', async () => {
+  const { applyCostEvent, costProjectionDefinition, initCostState, parseCostState, priceCostState } = await import('../src/cost.js');
+  const s0 = initCostState();
+  const sUnrelated = applyCostEvent(s0, { type: 'user/message', time: OFFPEAK, data: {} });
+  assert.equal(sUnrelated, s0, 'uninteresting events must return the exact same state reference');
+
+  const sStream = applyCostEvent(s0, {
+    type: 'assistant/message',
+    time: OFFPEAK,
+    data: {
+      message: { source: { provider: 'deepseek', model: 'deepseek-flash' } },
+      stream: [{ type: 'chunk', chunk: { type: 'usage', usage: usage({ cacheReadTokens: 0, outputTokens: 0 }) } }],
+    },
+  });
+  const roundTripped = parseCostState(JSON.parse(JSON.stringify(sStream)));
+  const priced = priceCostState(roundTripped, table, toolPrices);
+  assert.equal(priced.calls, 1);
+  close(priced.total, 1);
+
+  assert.equal(costProjectionDefinition.key, 'costOverviewAccumulator');
+  assert.equal(costProjectionDefinition.stateVersion, 1);
+  assert.throws(() => costProjectionDefinition.stateSchema.parse({ models: 'bad' }), TypeError);
+  assert.throws(() => costProjectionDefinition.stateSchema.parse({ models: {}, pendingCalls: {}, toolCounts: { search: -1, fetch: 0 }, route: null }), TypeError);
+});

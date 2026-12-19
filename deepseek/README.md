@@ -4,9 +4,9 @@
 
 | 插件 | 说明 | 适用 DSH | npm 包 |
 | --- | --- | --- | --- |
-| [`cost-overview`](plugins/cost-overview/README.zh.md) | 在输入框下方查看当前会话的费用估算、模型明细和 DeepSeek API 账户余额 | `>=0.2.2-rc.1 <0.4.0` | `@dawn0608/dsh-cost-overview@1.1.0` |
-| [`desktop-notify`](plugins/desktop-notify/README.zh.md) | 在回复完成、提问、计划审批或任务出错时发送系统桌面通知 | `>=0.2.2-rc.1 <0.4.0` | `@dawn0608/dsh-desktop-notify@1.1.0` |
-| [`skill-manager`](plugins/skill-manager/README.zh.md) | 搜索和预览全局技能，阅读 Markdown 并查看原仓库 | `>=0.2.2-rc.1 <0.4.0` | `@dawn0608/dsh-skill-manager@0.5.0` |
+| [`cost-overview`](plugins/cost-overview/README.zh.md) | 在输入框下方查看当前会话的费用估算、模型明细和 DeepSeek API 账户余额 | `>=0.3.0-rc.1 <0.4.0` | `@dawn0608/dsh-cost-overview@1.2.0` |
+| [`desktop-notify`](plugins/desktop-notify/README.zh.md) | 在回复完成、提问、计划审批或任务出错时发送系统桌面通知 | `>=0.3.0-rc.1 <0.4.0` | `@dawn0608/dsh-desktop-notify@1.2.0` |
+| [`skill-manager`](plugins/skill-manager/README.zh.md) | 搜索和预览全局技能，阅读 Markdown 并查看原仓库 | `>=0.3.0-rc.1 <0.4.0` | `@dawn0608/dsh-skill-manager@0.6.0` |
 
 ## 安装、更新与卸载（AI 工具执行步骤）
 

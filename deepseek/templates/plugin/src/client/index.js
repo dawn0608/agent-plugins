@@ -1,25 +1,15 @@
 /** Client half: compose the UI and register it on a slot. */
 import * as React from 'react';
-import { createTranslator, registerLocale } from './i18n.js';
-import css from './style.css';
+import { createTranslator, NS, registerLocale } from './i18n.js';
+import './style.css';
 
 const h = React.createElement;
 const PLUGIN_ID = '@dawn0608/dsh-example';
 
-function createEntry(ctx, translate) {
-  const subscribeLocale = listener => (typeof ctx.locale?.subscribe === 'function' ? ctx.locale.subscribe(listener) : () => {});
-  const localeVersion = () => {
-    try {
-      const snapshot = ctx.locale?.getSnapshot?.();
-      return snapshot?.revision ?? snapshot?.active ?? '';
-    } catch {
-      return '';
-    }
-  };
-
-  function ExampleEntry() {
-    React.useSyncExternalStore(subscribeLocale, localeVersion, localeVersion);
-    return h('span', { className: 'dshex_anchor', title: translate('title') }, translate('pill', { count: 1 }));
+function createEntry(fallbackTranslate) {
+  function ExampleEntry(props) {
+    const t = typeof props?.t === 'function' ? props.t : fallbackTranslate;
+    return h('span', { className: 'dshex_anchor', title: t('title') }, t('pill', { count: 1 }));
   }
   ExampleEntry.displayName = 'ExampleEntry';
   return ExampleEntry;
@@ -34,23 +24,14 @@ function slotOccupied(ctx, name, id) {
   }
 }
 
+export const name = 'example';
 export const inject = ['slots', 'locale'];
 
 export function apply(ctx) {
   registerLocale(ctx);
 
-  ctx.effect(() => {
-    const tag = document.createElement('style');
-    tag.dataset.plugin = PLUGIN_ID;
-    tag.textContent = css;
-    document.head.appendChild(tag);
-    return () => {
-      tag.remove();
-    };
-  }, 'example: styles');
-
-  const translate = createTranslator(ctx);
-  const Entry = createEntry(ctx, translate);
+  const fallbackTranslate = createTranslator(ctx);
+  const Entry = createEntry(fallbackTranslate);
 
   ctx.slots.inject('conversation.composer.dock', () => {
     if (slotOccupied(ctx, 'conversation.composer.dock', 'example')) {
@@ -61,7 +42,7 @@ export function apply(ctx) {
       name: 'conversation.composer.dock',
       id: 'example',
       order: 10,
-      registrant: PLUGIN_ID,
+      locale: NS,
     }, Entry);
   });
 }

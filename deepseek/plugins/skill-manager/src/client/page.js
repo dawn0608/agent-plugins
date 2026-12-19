@@ -45,7 +45,7 @@ function safeRepositoryUrl(value) {
   }
 }
 
-function SkillDetail({ skill, titleRef, translate: t, back, controls }) {
+function SkillDetail({ skill, titleRef, translate: t, back, controls, documentPortal }) {
   const { BackIcon, SkillDocument, SkillEmblem, Tag } = controls;
   const [preview, setPreview] = useState(null);
   const [attempt, setAttempt] = useState(0);
@@ -87,7 +87,7 @@ function SkillDetail({ skill, titleRef, translate: t, back, controls }) {
           h('span', { className: 'dshskill_attributionText', title: originLabel }, originLabel))),
       skill.description && h('p', { className: 'dshskill_detailDescription' }, skill.description)),
     h('div', { className: 'dshskill_detailSections' },
-      h(SkillDocument, { preview, translate: t, onRetry })));
+      h(SkillDocument, { preview, translate: t, onRetry, documentPortal })));
 }
 
 export function createPage(locale, controls, createStore = createCatalog) {
@@ -95,8 +95,9 @@ export function createPage(locale, controls, createStore = createCatalog) {
   const subscribeLocale = listener => locale.subscribe(listener);
   const localeVersion = () => locale.getSnapshot().revision;
 
-  return function SkillsPage() {
+  return function SkillsPage(props) {
     useSyncExternalStore(subscribeLocale, localeVersion, localeVersion);
+    const documentPortal = typeof props?.useDocumentPortal === 'function' ? props.useDocumentPortal() : null;
     const [store] = useState(createStore);
     const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
     const [query, setQuery] = useState('');
@@ -139,7 +140,7 @@ export function createPage(locale, controls, createStore = createCatalog) {
       h('div', { className: 'dshskill_content' },
         currentSkill
           ? h(SkillDetail, {
-              skill: currentSkill, titleRef, translate: t, controls,
+              skill: currentSkill, titleRef, translate: t, controls, documentPortal,
               back: () => setDetail(null),
             })
           : h('div', { className: 'dshskill_catalog' },

@@ -26,13 +26,13 @@ dsh plugin --profile desktop add @dawn0608/dsh-desktop-notify
 
 - **桌面通知**：总开关（默认开启）、通知权限状态与 **发送测试通知** 按钮。
 - **仅在后台或非当前会话时通知**：窗口位于前台且正在查看同一会话时保持静音（默认开启）。
-- **通知提示音**：播放与 Antigravity / Claude Code 一致的同款提示音（未找到时使用系统默认提示音，默认开启）；支持通过环境变量 `DESKTOP_NOTIFY_SOUND` 指定自定义 `.wav` / `.caf` / `.aiff` 文件。
+- **通知提示音**：播放与 Antigravity / Claude Code 一致的同款提示音（未找到时使用系统默认提示音，默认开启）；支持在 **插件 → 桌面通知**（或 `cordis.patch.yml`）中配置 `soundPath`，或通过环境变量 `DESKTOP_NOTIFY_SOUND` 指定自定义 `.wav` / `.caf` / `.aiff` 文件。
 
 所有偏好保存在本地客户端，修改后即时生效，无需重启应用。
 
 ## 环境要求与限制
 
-- 适用 DeepSeek Harness `>=0.2.2-rc.1 <0.4.0` 与 Node.js `>=24`。
+- 适用 DeepSeek Harness `>=0.3.0-rc.1 <0.4.0` 与 Node.js `>=24`。
 - 通知依赖 DeepSeek Harness Desktop 渲染端或已打开的 Web 界面；无界面挂载的纯无头 CLI 运行模式不会弹出桌面通知。
 - 在 macOS 或 Windows 上，请确保系统设置中允许 DeepSeek Harness（或所使用浏览器）发送通知。
 

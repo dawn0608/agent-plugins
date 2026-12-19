@@ -250,6 +250,7 @@ export function createNotifyController({
           method: 'POST',
           credentials: 'same-origin',
           cache: 'no-store',
+          headers: { 'x-dsh-desktop-notify': '1' },
         });
         return Boolean(response?.ok);
       } catch {

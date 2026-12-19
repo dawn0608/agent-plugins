@@ -43,8 +43,9 @@ export function createSettingsComponent(ctx, { prefsStore, controller, translate
     }
   };
 
-  function NotificationSettings() {
+  function NotificationSettings(props) {
     React.useSyncExternalStore(subscribeLocale, localeVersion, localeVersion);
+    const t = typeof props?.t === 'function' ? props.t : translate;
     const prefs = React.useSyncExternalStore(
       prefsStore.subscribe,
       prefsStore.getSnapshot,
@@ -66,26 +67,26 @@ export function createSettingsComponent(ctx, { prefsStore, controller, translate
         const result = await controller.sendTest();
         setPermission(controller.permissionState());
         if (result.ok) {
-          setFeedback({ tone: 'ok', text: translate('testSent') });
+          setFeedback({ tone: 'ok', text: t('testSent') });
         } else if (result.reason === 'denied') {
-          setFeedback({ tone: 'warn', text: translate('testDenied') });
+          setFeedback({ tone: 'warn', text: t('testDenied') });
         } else if (result.reason === 'unsupported') {
-          setFeedback({ tone: 'warn', text: translate('testUnsupported') });
+          setFeedback({ tone: 'warn', text: t('testUnsupported') });
         } else {
-          setFeedback({ tone: 'warn', text: translate('testError') });
+          setFeedback({ tone: 'warn', text: t('testError') });
         }
       } finally {
         setBusy(false);
       }
-    }, []);
+    }, [t]);
 
     const permLabel = permission === 'granted'
-      ? translate('permGranted')
+      ? t('permGranted')
       : permission === 'denied'
-        ? translate('permDenied')
+        ? t('permDenied')
         : permission === 'unsupported'
-          ? translate('permUnsupported')
-          : translate('permDefault');
+          ? t('permUnsupported')
+          : t('permDefault');
     const permTone = permission === 'granted'
       ? 'success'
       : (permission === 'denied' || permission === 'unsupported')
@@ -96,8 +97,8 @@ export function createSettingsComponent(ctx, { prefsStore, controller, translate
 
     return h('div', { className: 'dshntf_list' },
       h(SettingRow, {
-        title: translate('enableLabel'),
-        description: translate('enableDesc'),
+        title: t('enableLabel'),
+        description: t('enableDesc'),
         checked: prefs.enabled,
         disabled: false,
         onChange: value => prefsStore.update({ enabled: value }),
@@ -106,18 +107,18 @@ export function createSettingsComponent(ctx, { prefsStore, controller, translate
         extra: h(Button, {
           disabled: busy || permission === 'unsupported',
           onClick: onTest,
-        }, translate('testButton')),
+        }, t('testButton')),
       }),
       h(SettingRow, {
-        title: translate('backgroundLabel'),
-        description: translate('backgroundDesc'),
+        title: t('backgroundLabel'),
+        description: t('backgroundDesc'),
         checked: prefs.onlyWhenBackground,
         disabled: subDisabled,
         onChange: value => prefsStore.update({ onlyWhenBackground: value }),
       }),
       h(SettingRow, {
-        title: translate('soundLabel'),
-        description: soundInfo.available ? translate('soundDescShared') : translate('soundDescDefault'),
+        title: t('soundLabel'),
+        description: soundInfo.available ? t('soundDescShared') : t('soundDescDefault'),
         checked: prefs.sound,
         disabled: subDisabled,
         onChange: value => prefsStore.update({ sound: value }),

@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { extractAssistantText, extractErrorSummary, extractQuestionSummary, plainText } from '../src/redact.js';
 import { createNotificationTracker, isSubagentSession } from '../src/events.js';
 import { createSoundPlayer, DEFAULT_LOCAL_SOUND, readSoundBytes, resolveSound, soundMetadata } from '../src/sound.js';
-import { apply } from '../src/index.js';
+import { apply, Config, inject, name } from '../lib/index.js';
 
 test('plainText strips ANSI, Markdown, preserves __init__, and redacts credentials', () => {
   const raw = '\x1b[31m## Error\x1b[0m calling `__init__` with sk-ant-1234567890abcdef1234 AIzaSyD1234567890abcdefghijk12345678901 AKIAIOSFODNN7EXAMPLE Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF123456 and auth_token=supersecretvalue';
@@ -179,22 +179,40 @@ test('sound resolution matches DESKTOP_NOTIFY_SOUND, macOS default, and afplay t
   }
 });
 
-test('host apply registers only authenticated routes and taps user-questions without blocking', async () => {
+test('host apply exposes Loader exports, honors volatile Config.soundPath, uses getProjections, and enforces CSRF header on sound/play', async () => {
   const routes = new Map();
   const handlers = new Map();
   const dir = mkdtempSync(join(tmpdir(), 'dsh-notify-host-'));
-  const wav = join(dir, 'tone.wav');
-  writeFileSync(wav, Buffer.from('RIFF1234WAVE'));
+  const wavEnv = join(dir, 'tone-env.wav');
+  const wavCfg = join(dir, 'tone-cfg.wav');
+  writeFileSync(wavEnv, Buffer.from('RIFF1234WAVE'));
+  writeFileSync(wavCfg, Buffer.from('RIFF9999WAVE'));
   const prevEnv = process.env.DESKTOP_NOTIFY_SOUND;
-  process.env.DESKTOP_NOTIFY_SOUND = wav;
+  process.env.DESKTOP_NOTIFY_SOUND = wavEnv;
+  let configuredSoundPath = '';
 
   try {
+    assert.equal(name, 'desktop-notify');
+    assert.deepEqual(inject, ['connection']);
+    assert.equal(Reflect.get(Config, Symbol.for('schemastery')), true);
+
     const ctx = {
       on(event, listener) {
         handlers.set(event, listener);
         return () => handlers.delete(event);
       },
-      get() {
+      get(serviceName) {
+        if (serviceName === 'sessionProjections') {
+          return {
+            getProjections(_session, keys) {
+              assert.deepEqual(keys, ['title']);
+              return { values: { title: 'Projected Title' } };
+            },
+            snapshot() {
+              assert.fail('must not call deprecated sessionProjections.snapshot');
+            },
+          };
+        }
         return undefined;
       },
       effect(fn) {
@@ -211,7 +229,7 @@ test('host apply registers only authenticated routes and taps user-questions wit
       },
     };
 
-    apply(ctx);
+    apply(ctx, { soundPath: { get: () => configuredSoundPath } });
     assert.deepEqual([...routes.keys()].sort(), [
       '/api/desktop-notify/events',
       '/api/desktop-notify/sound',
@@ -220,7 +238,7 @@ test('host apply registers only authenticated routes and taps user-questions wit
 
     // Non-blocking user-questions waterfall tap returns next() result untouched.
     const nextResult = handlers.get('user-questions/request')(
-      { sessionId: 's-1', callId: 'c1', questions: [{ question: 'Deploy now?' }] },
+      { agent: { session: { id: 's-1', header: {} } }, callId: 'c1', questions: [{ question: 'Deploy now?' }] },
       () => 'forwarded',
     );
     assert.equal(nextResult, 'forwarded');
@@ -232,14 +250,29 @@ test('host apply registers only authenticated routes and taps user-questions wit
     assert.equal(evJson.sound.available, true);
     assert.equal(evJson.events.length, 1);
     assert.equal(evJson.events[0].kind, 'question');
+    assert.equal(evJson.events[0].sessionTitle, 'Projected Title');
     assert.equal(evJson.events[0].body, 'Deploy now?');
 
-    const soundRes = await routes.get('/api/desktop-notify/sound').fetch(
+    let soundRes = await routes.get('/api/desktop-notify/sound').fetch(
       new Request('http://localhost/api/desktop-notify/sound'),
     );
     assert.equal(soundRes.status, 200);
     assert.equal(soundRes.headers.get('content-type'), 'audio/wav');
     assert.equal(Buffer.from(await soundRes.arrayBuffer()).toString(), 'RIFF1234WAVE');
+
+    // Volatile Config.soundPath overrides DESKTOP_NOTIFY_SOUND immediately without restart.
+    configuredSoundPath = wavCfg;
+    soundRes = await routes.get('/api/desktop-notify/sound').fetch(
+      new Request('http://localhost/api/desktop-notify/sound'),
+    );
+    assert.equal(soundRes.status, 200);
+    assert.equal(Buffer.from(await soundRes.arrayBuffer()).toString(), 'RIFF9999WAVE');
+
+    // Missing custom header on POST /sound/play is rejected with 403.
+    const forbiddenRes = await routes.get('/api/desktop-notify/sound/play').fetch(
+      new Request('http://localhost/api/desktop-notify/sound/play', { method: 'POST' }),
+    );
+    assert.equal(forbiddenRes.status, 403);
   } finally {
     if (prevEnv === undefined) delete process.env.DESKTOP_NOTIFY_SOUND;
     else process.env.DESKTOP_NOTIFY_SOUND = prevEnv;

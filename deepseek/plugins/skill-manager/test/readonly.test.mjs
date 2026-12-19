@@ -51,7 +51,7 @@ test('a native profile remains read-only and preserves discovery and invocation,
     await writeFile(path, 'unrelated configuration\n');
   }
   const protectedBytes = await Promise.all(protectedPaths.map(path => readFile(path)));
-  const profile = { name: 'test', dir, patchPath, installAnchor: dir, cwd: base, home, startedBundles: [], overlays: [] };
+  const profile = { name: 'test', dir, patchPath, installAnchor: dir, cwd: base, home, startedBundles: [], overlayPaths: [] };
 
   // Reboot the same profile without Settings or ConfigEditor services.
   for (let restart = 0; restart < 2; restart++) {
@@ -99,7 +99,8 @@ test('a native profile remains read-only and preserves discovery and invocation,
     const hooks = [];
     const agent = { session: { surface: { nodes: [] }, seq: 0 } };
     createScope(ctx, agent, { parent: key });
-    registerSkillTool({ skills: ctx.skills, workingDirectory: { ensure: async () => undefined },
+    registerSkillTool({ skills: ctx.skills, workingDirectory: { host: () => undefined, ensure: async () => undefined },
+      get: () => undefined,
       tools: { register(value) { tool = value; }, get() { return tool; } },
       on(event, callback) { if (event === 'agent/pre-step') hooks.push(callback); },
     });

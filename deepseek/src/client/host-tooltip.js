@@ -2,8 +2,11 @@
  * (MIT). Only the top, portal action tooltip used by CodeToolbar is retained.
  * See THIRD_PARTY_NOTICES.md.
  */
-import { cloneElement, createElement as h, Fragment, useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
+import { cloneElement, createContext, createElement as h, Fragment, useCallback, useContext, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+
+/** Optional host DocumentPortal component (`props.useDocumentPortal()`), preserving package `@scope` markers. */
+export const DocumentPortalContext = createContext(null);
 
 function placeTooltip(anchor, width, height, viewportWidth, viewportHeight) {
   const margin = 12;
@@ -25,6 +28,7 @@ function placeTooltip(anchor, width, height, viewportWidth, viewportHeight) {
 
 export function Tooltip({ label, children }) {
   const id = useId();
+  const DocumentPortal = useContext(DocumentPortalContext);
   const anchor = useRef(null);
   const bubble = useRef(null);
   const pointerFocus = useRef(false);
@@ -65,6 +69,15 @@ export function Tooltip({ label, children }) {
   const hide = () => setOpen(false);
   const chain = (name, handler) => event => { children.props[name]?.(event); handler(event); };
   const portalTarget = anchor.current?.ownerDocument?.body;
+  const bubbleNode = open ? h('span', {
+    ref: bubble, id, className: 'dshui_tooltip_bubble', role: 'tooltip', 'data-portal': '',
+    style: { visibility: 'hidden' },
+  }, h('span', { className: 'dshui_tooltip_label' }, label)) : null;
+  const renderedPortal = bubbleNode
+    ? (typeof DocumentPortal === 'function'
+      ? h(DocumentPortal, null, bubbleNode)
+      : (portalTarget ? createPortal(bubbleNode, portalTarget) : null))
+    : null;
   return h(Fragment, null, cloneElement(children, {
     ref,
     'aria-describedby': [children.props['aria-describedby'], open ? id : null].filter(Boolean).join(' ') || undefined,
@@ -90,8 +103,5 @@ export function Tooltip({ label, children }) {
     onBlur: chain('onBlur', () => { pointerFocus.current = false; hide(); }),
     onKeyDown: chain('onKeyDown', event => { pointerFocus.current = false; if (event.key === 'Escape') hide(); }),
     onClick: chain('onClick', hide),
-  }), open && portalTarget && createPortal(h('span', {
-    ref: bubble, id, className: 'dshui_tooltip_bubble', role: 'tooltip', 'data-portal': '',
-    style: { visibility: 'hidden' },
-  }, h('span', { className: 'dshui_tooltip_label' }, label)), portalTarget));
+  }), renderedPortal);
 }

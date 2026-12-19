@@ -6,14 +6,28 @@
  * limits), redacts secrets, serves incremental event snapshots over the
  * authenticated Fetch channel, and exposes the shared local notification sound.
  */
+import Schema from '@deepseek-ai/schemastery';
 import { createNotificationTracker } from './events.js';
 import { createSoundPlayer, readSoundBytes, resolveSound, soundMetadata } from './sound.js';
 
 const EVENTS_PATH = '/api/desktop-notify/events';
 const SOUND_PATH = '/api/desktop-notify/sound';
 const PLAY_SOUND_PATH = '/api/desktop-notify/sound/play';
+const CLIENT_HEADER = 'x-dsh-desktop-notify';
 
+export const name = 'desktop-notify';
 export const inject = ['connection'];
+export const Config = Schema.object({
+  soundPath: Schema.string()
+    .default('')
+    .description('Optional absolute path to a local notification sound file (.wav, .caf, or .aiff).')
+    .volatile(),
+});
+
+function readVolatileString(field) {
+  const value = typeof field?.get === 'function' ? field.get() : field;
+  return typeof value === 'string' ? value.trim() : '';
+}
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -25,12 +39,16 @@ function json(body, status = 200) {
   });
 }
 
-export function apply(ctx) {
+export function apply(ctx, pluginConfig) {
+  function currentSound() {
+    return resolveSound({ configuredPath: readVolatileString(pluginConfig?.soundPath) });
+  }
+
   function resolveTitle(session) {
     try {
       const projections = ctx.get('sessionProjections');
-      if (projections && typeof projections.snapshot === 'function') {
-        const value = projections.snapshot(session, ['title'])?.values?.title;
+      if (projections && typeof projections.getProjections === 'function') {
+        const value = projections.getProjections(session, ['title'])?.values?.title;
         if (typeof value === 'string' && value.trim() !== '') return value;
       }
     } catch {
@@ -40,7 +58,7 @@ export function apply(ctx) {
   }
 
   const tracker = createNotificationTracker({ resolveTitle });
-  const playHostSound = createSoundPlayer();
+  const playHostSound = createSoundPlayer({ resolveFn: currentSound });
 
   if (typeof ctx.on === 'function') {
     ctx.on('session/event', (session, event) => {
@@ -65,6 +83,8 @@ export function apply(ctx) {
     methods: ['GET', 'HEAD'],
     requestBody: 'none',
     fetch: async request => {
+      const url = new URL(request.url, 'http://localhost');
+      if (url.pathname !== EVENTS_PATH) return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
       if (request.method === 'HEAD') {
         return new Response(null, {
           status: 200,
@@ -74,9 +94,8 @@ export function apply(ctx) {
           },
         });
       }
-      const url = new URL(request.url, 'http://localhost');
       const since = url.searchParams.get('since');
-      const sound = soundMetadata(resolveSound());
+      const sound = soundMetadata(currentSound());
       return json(tracker.readSince(since, sound));
     },
   }), 'desktop-notify: authenticated event channel');
@@ -86,7 +105,9 @@ export function apply(ctx) {
     methods: ['GET', 'HEAD'],
     requestBody: 'none',
     fetch: async request => {
-      const resolved = resolveSound();
+      const url = new URL(request.url, 'http://localhost');
+      if (url.pathname !== SOUND_PATH) return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
+      const resolved = currentSound();
       if (!resolved || !resolved.streamable) {
         return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
       }
@@ -117,7 +138,11 @@ export function apply(ctx) {
     path: PLAY_SOUND_PATH,
     methods: ['POST'],
     requestBody: 'none',
-    fetch: async () => {
+    fetch: async request => {
+      const url = new URL(request.url, 'http://localhost');
+      if (url.pathname !== PLAY_SOUND_PATH) return json({ ok: false }, 404);
+      if (request.method !== 'POST') return json({ ok: false }, 405);
+      if (request.headers.get(CLIENT_HEADER) !== '1') return json({ ok: false }, 403);
       const played = playHostSound();
       return json({ ok: played }, played ? 200 : 404);
     },

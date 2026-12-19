@@ -1,19 +1,22 @@
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { createFetchHandler, createSkillManager, ROUTE } from './host.js';
+import Schema from '@deepseek-ai/schemastery';
+import { createFetchHandler, createSkillManager, resolveAgentsHome, ROUTE } from './host.js';
 
+export const name = 'skill-manager';
 export const inject = ['agentPresets', 'connection', 'skills'];
+export const Config = Schema.object({
+  agentsHome: Schema.string()
+    .default('')
+    .description('Optional directory holding global skills provenance metadata (defaults to $DSH_AGENTS_HOME or ~/.agents).')
+    .volatile(),
+});
 
-export function resolveAgentsHome(raw, home = homedir()) {
-  const configured = typeof raw === 'string' ? raw.trim() : '';
-  if (!configured) return join(home, '.agents');
-  if (configured === '~') return resolve(home);
-  if (/^~[/\\]/.test(configured)) return resolve(join(home, configured.slice(2)));
-  return resolve(configured);
+function readVolatileString(field) {
+  const value = typeof field?.get === 'function' ? field.get() : field;
+  return typeof value === 'string' ? value.trim() : '';
 }
 
-export function apply(ctx) {
-  const agentsHome = resolveAgentsHome(process.env.DSH_AGENTS_HOME);
+export function apply(ctx, pluginConfig) {
+  const agentsHome = () => resolveAgentsHome(readVolatileString(pluginConfig?.agentsHome) || process.env.DSH_AGENTS_HOME);
   const manager = createSkillManager({ agentsHome, skills: ctx.skills, agentPresets: ctx.agentPresets });
   ctx.effect(() => ctx.connection.fetch.register({
     path: ROUTE, methods: ['POST'], requestBody: 'streaming', fetch: createFetchHandler(manager),

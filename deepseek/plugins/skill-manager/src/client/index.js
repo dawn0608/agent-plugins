@@ -1,46 +1,24 @@
-import { createElement as h, useEffect } from 'react';
-import {
-  IconChevronDownOutlineRegular, IconSearchOutlineRegular,
-  Input, Tag,
-} from '../../../../src/client/host-controls.js';
-import { DetailDocument, detailDocumentState, useDetailDocumentLabels } from '../../../../src/client/host-document.js';
-import controlsCss from '../../../../src/client/host-controls.css';
-import documentCss from '../../../../src/client/host-document.css';
-import katexCss from 'katex/dist/katex.min.css';
-import skillEmblem from '../../icon.svg';
+/**
+ * Lightweight startup Client entry for @dawn0608/dsh-skill-manager.
+ *
+ * Contributes the sidebar icon and main panel route, and defers loading the
+ * full Skills page (Markdown, KaTeX, Shiki, and page styles) to the native
+ * package-local lazy chunk `./client.page.js` via `require.async`.
+ */
+import './emblem.css';
+import { createElement as h, useEffect, useState } from 'react';
+import { SkillEmblem } from './emblem.js';
 import { createTranslator, DICTS, NS } from './i18n.js';
-import { createPage } from './page.js';
-import css from './style.css';
 
 const PLUGIN_ID = '@dawn0608/dsh-skill-manager';
-const EMBLEM_CSS = '.dshskill_emblem{display:inline-block;flex-shrink:0;background-color:currentColor;mask-position:center;mask-repeat:no-repeat;mask-size:150%}';
+const PAGE_CHUNK = './client.page.js';
 
+export const name = 'skill-manager';
 export const inject = ['slots', 'locale'];
 
-function SkillEmblem({ size = 16, branded = false } = {}) {
-  if (branded) return h('img', { src: skillEmblem, width: size, height: size, alt: '' });
-  return h('span', {
-    className: 'dshskill_emblem',
-    'aria-hidden': true,
-    style: { width: size, height: size, maskImage: `url(${JSON.stringify(skillEmblem)})` },
-  });
-}
-
-function SkillDocument({ preview, translate: t, onRetry }) {
-  const labels = useDetailDocumentLabels({
-    title: t('preview'), loading: t('loadingPreview'), retry: t('retry'),
-    copy: t('copy'), copied: t('copied'), codeBlock: t('codeBlock'),
-    wrap: t('wrap'), unwrap: t('unwrap'), footnotes: t('footnotes'),
-  });
-  const state = preview === null ? undefined : preview.error
-    ? { status: 'error', message: t(preview.error) }
-    : { status: 'ready', markdown: preview.body };
-  return h(DetailDocument, { state: detailDocumentState(state), labels, onRetry });
-}
-
-function slotOccupied(ctx, name, predicate) {
+function slotOccupied(ctx, slotName, predicate) {
   try {
-    const entries = typeof ctx.slots.entries === 'function' ? ctx.slots.entries(name) : [];
+    const entries = typeof ctx.slots.entries === 'function' ? ctx.slots.entries(slotName) : [];
     return Array.isArray(entries) && entries.some(entry => predicate(entry?.options));
   } catch {
     return false;
@@ -50,43 +28,70 @@ function slotOccupied(ctx, name, predicate) {
 export function apply(ctx) {
   ctx.effect(() => ctx.locale.register(NS, DICTS), 'skill-manager: dictionaries');
 
-  let pageStyle;
-  let disposed = false;
-  function ensurePageStyles() {
-    if (disposed || pageStyle) return;
-    pageStyle = document.createElement('style');
-    pageStyle.dataset.plugin = PLUGIN_ID;
-    pageStyle.dataset.pluginCss = `${PLUGIN_ID}/page.css`;
-    pageStyle.textContent = `${controlsCss}\n${documentCss}\n${katexCss}\n${css}`;
-    document.head.appendChild(pageStyle);
+  const translate = createTranslator(ctx.locale);
+  let loadedPage = null;
+  let pendingLoad = null;
+
+  function loadPage() {
+    if (loadedPage) return Promise.resolve(loadedPage);
+    if (!pendingLoad) {
+      pendingLoad = Promise.resolve()
+        .then(() => {
+          if (typeof require?.async !== 'function') {
+            throw new Error('Client chunk loader (require.async) is unavailable');
+          }
+          return require.async(PAGE_CHUNK);
+        })
+        .then(mod => {
+          if (typeof mod?.createLoadedPage !== 'function') {
+            throw new Error('Invalid skill-manager page chunk');
+          }
+          loadedPage = mod.createLoadedPage(ctx.locale);
+          return loadedPage;
+        })
+        .catch(error => {
+          pendingLoad = null;
+          throw error;
+        });
+    }
+    return pendingLoad;
   }
 
-  ctx.effect(() => {
-    disposed = false;
-    const style = document.createElement('style');
-    style.dataset.plugin = PLUGIN_ID;
-    style.dataset.pluginCss = `${PLUGIN_ID}/emblem.css`;
-    style.textContent = EMBLEM_CSS;
-    document.head.appendChild(style);
-    return () => {
-      disposed = true;
-      style.remove();
-      pageStyle?.remove();
-      pageStyle = undefined;
-    };
-  }, 'skill-manager: styles');
-
-  const translate = createTranslator(ctx.locale);
-  const SkillsPage = createPage(ctx.locale, {
-    BackIcon: IconChevronDownOutlineRegular, Input, SearchIcon: IconSearchOutlineRegular,
-    SkillDocument, SkillEmblem, Tag,
-  });
-
   function LazySkillsPage(props) {
+    const t = typeof props?.t === 'function' ? props.t : translate;
+    const [Page, setPage] = useState(() => loadedPage);
+    const [failed, setFailed] = useState(false);
+    const [attempt, setAttempt] = useState(0);
+
     useEffect(() => {
-      ensurePageStyles();
-    }, []);
-    return h(SkillsPage, props);
+      if (Page) return;
+      let active = true;
+      setFailed(false);
+      loadPage().then(
+        component => { if (active) setPage(() => component); },
+        () => { if (active) setFailed(true); },
+      );
+      return () => { active = false; };
+    }, [Page, attempt]);
+
+    if (Page) return h(Page, props);
+    if (failed) {
+      return h('div', {
+        role: 'alert',
+        style: { padding: '24px', color: 'var(--dsw-alias-label-secondary)', fontSize: '13px' },
+      }, [
+        h('p', { key: 'msg', style: { margin: '0 0 8px' } }, t('unavailable')),
+        h('button', {
+          key: 'retry',
+          type: 'button',
+          onClick: () => setAttempt(value => value + 1),
+        }, t('retry')),
+      ]);
+    }
+    return h('div', {
+      role: 'status',
+      style: { padding: '24px', color: 'var(--dsw-alias-label-tertiary)', fontSize: '13px' },
+    }, t('loading'));
   }
   LazySkillsPage.displayName = 'SkillsPage';
 

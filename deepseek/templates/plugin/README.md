@@ -1,4 +1,4 @@
-# Example Plugin
+# Example plugin
 
 A minimal DeepSeek Harness plugin template. Copy `templates/plugin/` to `plugins/<name>/`.
 
@@ -21,7 +21,7 @@ Replace the package name and metadata, short insert ID in `cordis.patch.yml`, lo
 
 ## Requirements and limitations
 
-Requires Node.js 24 and DeepSeek Harness `>=0.2.2-rc.1 <0.4.0`. The template is private; remove `"private": true` only when preparing a public release. Keep credentials on the server.
+Requires Node.js 24 and DeepSeek Harness `>=0.3.0-rc.1 <0.4.0`. The template is private; remove `"private": true` only when preparing a public release. Keep credentials on the server.
 
 ## Development
 

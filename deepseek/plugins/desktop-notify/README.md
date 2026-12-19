@@ -1,4 +1,4 @@
-# Desktop Notify
+# Desktop notifications
 
 Native desktop notifications for DeepSeek Harness, aligned with Antigravity CLI and Claude Code in trigger events, message style, and notification sound. Click any alert to jump straight back to that session.
 
@@ -26,13 +26,13 @@ Trigger categories are managed automatically on the Host. Open **Settings → Ge
 
 - **Desktop notifications**: master switch (enabled by default), permission status badge, and **Send test** button.
 - **Only in background or another session**: suppresses alerts while the window is focused on the same session (enabled by default).
-- **Notification sound**: plays the matched shared sound (or OS default sound when unavailable; enabled by default). Set `DESKTOP_NOTIFY_SOUND` to use a custom `.wav` / `.caf` / `.aiff` file.
+- **Notification sound**: plays the matched shared sound (or OS default sound when unavailable; enabled by default). Set `soundPath` in **Plugins → Desktop notifications** (or `cordis.patch.yml`) or the `DESKTOP_NOTIFY_SOUND` environment variable to use a custom `.wav` / `.caf` / `.aiff` file.
 
 Preferences are persisted locally in the client and take effect immediately without restarting.
 
 ## Requirements and limitations
 
-- DeepSeek Harness `>=0.2.2-rc.1 <0.4.0` and Node.js `>=24`.
+- DeepSeek Harness `>=0.3.0-rc.1 <0.4.0` and Node.js `>=24`.
 - Notifications are delivered through the DeepSeek Harness Desktop renderer or browser tab; headless CLI sessions without an attached UI do not emit desktop alerts.
 - On macOS or Windows, ensure system notification permissions are enabled for DeepSeek Harness (or your browser when using the Web UI).
 

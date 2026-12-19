@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
-function loadClient({ document, consoleObject = console } = {}) {
+function loadClient({ consoleObject = console } = {}) {
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
   let entry;
   const window = {
@@ -15,7 +15,7 @@ function loadClient({ document, consoleObject = console } = {}) {
       },
     },
   };
-  vm.runInNewContext(source, { window, console: consoleObject, document });
+  vm.runInNewContext(source, { window, console: consoleObject });
   assert.ok(entry, 'client bundle did not call window.__ModuleLoader__.load');
   return entry;
 }
@@ -28,41 +28,46 @@ function fakeRequire() {
   };
 }
 
-test('client bundle registers the package name as its loader id', () => {
+test('client bundle registers the package name and exposes compiled styles via meta().stylesheets', () => {
   const entry = loadClient();
   assert.equal(entry.id, pkg.name);
   assert.equal(typeof entry.factory, 'function');
+  assert.equal(typeof entry.meta, 'function');
+  const sheets = entry.meta().stylesheets;
+  assert.ok(sheets && typeof sheets['client/style.css']?.text === 'function');
+  assert.match(sheets['client/style.css'].text(), /\.dshex_anchor/);
 });
 
-test('client factory exposes apply and the declared services', () => {
+test('client factory exposes name, apply, and declared services', () => {
   const entry = loadClient();
   const mod = entry.factory(fakeRequire);
+  assert.equal(mod.name, 'example');
   assert.equal(typeof mod.apply, 'function');
   assert.deepEqual([...mod.inject].sort(), ['locale', 'slots']);
 });
 
-test('client skips duplicate slot registration and cleans up injected styles on dispose', () => {
-  const tags = [];
-  const document = {
-    createElement: () => ({ dataset: {}, textContent: '', remove() { tags.splice(tags.indexOf(this), 1); } }),
-    head: { appendChild: tag => { tags.push(tag); } },
-  };
+test('client registers locale-bound slot without registrant and skips duplicate registration', () => {
   const warnings = [];
-  const mod = loadClient({ document, consoleObject: { ...console, warn: (...args) => warnings.push(args.join(' ')) } }).factory(fakeRequire);
+  const mod = loadClient({ consoleObject: { ...console, warn: (...args) => warnings.push(args.join(' ')) } }).factory(fakeRequire);
   const registrations = [];
-  const disposers = [];
-  mod.apply({
-    effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); },
+  let occupied = false;
+  const ctx = {
+    effect(fn) { fn(); },
     locale: { register: () => () => {}, bind: () => key => key, subscribe: () => () => {}, getSnapshot: () => ({ active: 'en', revision: 1 }) },
     slots: {
       inject: (_name, cb) => cb(),
-      entries: () => [{ options: { id: 'example' } }],
+      entries: () => (occupied ? [{ options: { id: 'example' } }] : []),
       register: (options, component) => registrations.push({ options, component }),
     },
-  });
-  assert.equal(registrations.length, 0);
+  };
+
+  mod.apply(ctx);
+  assert.equal(registrations.length, 1);
+  assert.equal(registrations[0].options.locale, 'example');
+  assert.equal(registrations[0].options.registrant, undefined);
+
+  occupied = true;
+  mod.apply(ctx);
+  assert.equal(registrations.length, 1);
   assert.equal(warnings.length, 1);
-  assert.equal(tags.length, 1);
-  disposers.forEach(dispose => dispose());
-  assert.equal(tags.length, 0);
 });

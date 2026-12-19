@@ -9,7 +9,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import { highlightTokens, subscribeGrammarLoaded, grammarLoadCount, supportsHighlighting } from './host-highlight.js';
 import { Button, StateDot, IconCopyOutlineRegular, IconCheckOutlineRegular, IconWrapFillRegular, IconNowrapFillRegular } from './host-controls.js';
-import { Tooltip } from './host-tooltip.js';
+import { DocumentPortalContext, Tooltip } from './host-tooltip.js';
 
 export function detailDocumentState(read) {
   if (read?.status === 'ready') return read.markdown === undefined ? { status: 'none' } : { status: 'found', markdown: read.markdown };
@@ -121,7 +121,7 @@ const Document = memo(function Document({ markdown, labels }) {
   }, markdown));
 });
 
-export const DetailDocument = memo(function DetailDocument({ state, labels, onRetry }) {
+export const DetailDocument = memo(function DetailDocument({ state, labels, onRetry, documentPortal = null }) {
   if (state.status === 'none') return null;
   let body;
   if (state.status === 'found') body = h('div', { className: 'dshdoc_detail_document', role: 'region', 'aria-label': labels.title, tabIndex: 0 },
@@ -131,5 +131,8 @@ export const DetailDocument = memo(function DetailDocument({ state, labels, onRe
     h(Button, { onClick: onRetry }, labels.retry));
   else body = h('div', { className: 'dshdoc_detail_skeleton', role: 'status', 'aria-label': labels.loading, 'aria-busy': true },
     ...['long', 'long', 'short'].map((width, index) => h('span', { key: index, className: `dshdoc_detail_bar dshdoc_detail_${width}` })));
-  return h('section', { className: 'dshdoc_detail_section', 'data-detail-document': '' }, body);
+  const section = h('section', { className: 'dshdoc_detail_section', 'data-detail-document': '' }, body);
+  return typeof documentPortal === 'function'
+    ? h(DocumentPortalContext.Provider, { value: documentPortal }, section)
+    : section;
 });

@@ -24,7 +24,7 @@ test('the plugin manager opens the packaged detail in the selected language', ()
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   for (const [language, title, detail] of [
     ['zh', '费用概览', 'README.zh.md'],
-    ['en', 'Cost Overview', 'README.md'],
+    ['en', 'Cost overview', 'README.md'],
   ]) {
     const { meta } = readLocale(language);
     assert.equal(meta.title, title);

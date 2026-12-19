@@ -91,21 +91,26 @@ function makeContext({ entries = [], language = 'en' } = {}) {
   return { ctx, registrations };
 }
 
-test('client bundle registers the package name as its loader id', () => {
+test('client bundle registers the package name and exposes compiled stylesheets via meta().stylesheets', () => {
   const entry = loadClient();
   assert.equal(entry.id, '@dawn0608/dsh-cost-overview');
   assert.equal(entry.id, pkg.name);
   assert.equal(typeof entry.factory, 'function');
+  assert.equal(typeof entry.meta, 'function');
+  const sheets = entry.meta().stylesheets;
+  assert.ok(sheets && typeof sheets['client/style.css']?.text === 'function');
+  assert.match(sheets['client/style.css'].text(), /\.dshco_pill/);
 });
 
-test('client factory exposes apply and the declared services', () => {
+test('client factory exposes name, apply, and declared services', () => {
   const entry = loadClient();
   const mod = entry.factory(fakeRequire);
+  assert.equal(mod.name, 'cost-overview');
   assert.equal(typeof mod.apply, 'function');
   assert.deepEqual([...mod.inject].sort(), ['locale', 'slots']);
 });
 
-test('client registers one slot entry with the package registrant', () => {
+test('client registers one locale-bound slot entry without registrant', () => {
   const { ctx, registrations } = makeContext();
   const mod = loadClient().factory(fakeRequire);
   mod.apply(ctx);
@@ -114,7 +119,8 @@ test('client registers one slot entry with the package registrant', () => {
   assert.equal(options.name, 'conversation.composer.dock');
   assert.equal(options.id, 'cost-overview');
   assert.equal(options.order, 2);
-  assert.equal(options.registrant, pkg.name);
+  assert.equal(options.locale, 'costOverview');
+  assert.equal(options.registrant, undefined);
 });
 
 test('client skips a duplicate slot entry and explains why', () => {

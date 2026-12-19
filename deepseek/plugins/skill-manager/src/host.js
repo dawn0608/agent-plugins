@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { isRecord, ManagerError, skillId } from './skill.js';
 import { createShippedLookup } from './host-shipped.js';
 import { readProvenance } from './host-provenance.js';
@@ -7,6 +9,14 @@ const MAX_REQUEST_BYTES = 16 * 1024;
 const ACTION_FIELDS = new Map([
   ['list', []], ['detail', ['id']],
 ]);
+
+export function resolveAgentsHome(raw, home = homedir()) {
+  const configured = typeof raw === 'string' ? raw.trim() : '';
+  if (!configured) return join(home, '.agents');
+  if (configured === '~') return resolve(home);
+  if (/^~[/\\]/.test(configured)) return resolve(join(home, configured.slice(2)));
+  return resolve(configured);
+}
 
 // `runtime` skills are contributed by plugins mounted in the Host, such as the
 // official computer-use rules offered with CUA tools.
@@ -19,6 +29,7 @@ async function skillProvenance(skill, provenance, shipped) {
 
 export function createSkillManager({ agentsHome, skills, agentPresets }) {
   const shipped = createShippedLookup();
+  const currentAgentsHome = () => (typeof agentsHome === 'function' ? agentsHome() : agentsHome);
   async function scoped(signal, operation) {
     let lease;
     try { lease = await agentPresets.acquireScope(); }
@@ -52,7 +63,7 @@ export function createSkillManager({ agentsHome, skills, agentPresets }) {
       const { skills: entries, complete } = await snapshot(options);
       if (signal?.aborted) throw new ManagerError('unavailable');
       if (payload.action === 'list') {
-        const provenance = await readProvenance(agentsHome);
+        const provenance = await readProvenance(currentAgentsHome());
         return {
           skills: await Promise.all(entries.map(async skill => ({
             id: skillId(skill), name: skill.name, description: skill.description,
@@ -66,7 +77,7 @@ export function createSkillManager({ agentsHome, skills, agentPresets }) {
       const actual = await readSkill(entry.name, options);
       if (signal?.aborted) throw new ManagerError('unavailable');
       if (!actual || skillId(actual) !== payload.id) throw new ManagerError('conflict');
-      return { body: actual.content, ...await skillProvenance(actual, await readProvenance(agentsHome), shipped) };
+      return { body: actual.content, ...await skillProvenance(actual, await readProvenance(currentAgentsHome()), shipped) };
     });
   };
 }

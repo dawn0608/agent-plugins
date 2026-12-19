@@ -3,10 +3,10 @@ import { watchRefresh } from '../../../../src/client/refresh.js';
 import * as React from 'react';
 import * as ReactDOM from 'react-dom';
 import { countText, currencySymbol, money } from './format.js';
-import { createTranslator, registerLocale } from './i18n.js';
+import { createTranslator, NS, registerLocale } from './i18n.js';
 import { usePanelPosition } from './position.js';
 import { createBalanceStore, primaryWallet, walletTotal } from './store.js';
-import css from './style.css';
+import './style.css';
 
 const h = React.createElement;
 
@@ -135,6 +135,8 @@ function createEntry(ctx, translate) {
 
   function CostOverviewEntry(props) {
     React.useSyncExternalStore(subscribeLocale, localeVersion, localeVersion);
+    const activeTranslate = typeof props.t === 'function' ? props.t : translate;
+    const DocumentPortal = typeof props.useDocumentPortal === 'function' ? props.useDocumentPortal() : null;
     const usage = props.useProjection('tokenUsage');
     const { sessionId } = props;
     const [snapshot, setSnapshot] = React.useState(null);
@@ -197,24 +199,31 @@ function createEntry(ctx, translate) {
         if (panelRef.current && panelRef.current.contains(target)) return;
         setOpen(false);
       };
-      document.addEventListener('keydown', onKeyDown);
+      if (typeof DocumentPortal !== 'function') {
+        document.addEventListener('keydown', onKeyDown);
+      }
       document.addEventListener('pointerdown', onPointerDown, true);
       return () => {
-        document.removeEventListener('keydown', onKeyDown);
+        if (typeof DocumentPortal !== 'function') {
+          document.removeEventListener('keydown', onKeyDown);
+        }
         document.removeEventListener('pointerdown', onPointerDown, true);
       };
-    }, [showPanel]);
+    }, [showPanel, DocumentPortal]);
 
     if (!visible) return null;
 
     const costText = cost?.ok === true ? costLabel(cost.pricingStatus === 'partial' ? cost.knownSubtotal : cost.total, cost.pricingStatus === 'partial') : '—';
-    const label = `${costText} ${translate('pillSeparator')} ${balanceLabel(snapshot)}`;
+    const label = `${costText} ${activeTranslate('pillSeparator')} ${balanceLabel(snapshot)}`;
 
     const panelProps = { cost, snapshot, position, panelRef };
+    const panelNode = h(Panel, { ...panelProps, key: 'panel' });
     const panel = showPanel
-      ? (typeof ReactDOM.createPortal === 'function'
-        ? ReactDOM.createPortal(h(Panel, { ...panelProps, key: 'panel' }), document.body, 'panel')
-        : h(Panel, { ...panelProps, key: 'panel' }))
+      ? (typeof DocumentPortal === 'function'
+        ? h(DocumentPortal, { key: 'portal', onKeyDown: event => { if (event.key === 'Escape') setOpen(false); } }, panelNode)
+        : (typeof ReactDOM.createPortal === 'function'
+          ? ReactDOM.createPortal(panelNode, document.body, 'panel')
+          : panelNode))
       : null;
 
     return h('span', {
@@ -228,7 +237,7 @@ function createEntry(ctx, translate) {
         className: 'dshco_pill',
         'aria-haspopup': 'dialog',
         'aria-expanded': open,
-        'aria-label': `${translate('openDetails')}: ${label}`,
+        'aria-label': `${activeTranslate('openDetails')}: ${label}`,
         onClick: () => {
           const opening = !open;
           setOpen(opening);
@@ -276,21 +285,11 @@ function slotOccupied(ctx, name, id) {
   }
 }
 
+export const name = 'cost-overview';
 export const inject = ['slots', 'locale'];
 
 export function apply(ctx) {
   registerLocale(ctx);
-
-  ctx.effect(() => {
-    const tag = document.createElement('style');
-    tag.dataset.plugin = '@dawn0608/dsh-cost-overview';
-    tag.dataset.pluginCss = '@dawn0608/dsh-cost-overview/pill.css';
-    tag.textContent = css;
-    document.head.appendChild(tag);
-    return () => {
-      tag.remove();
-    };
-  }, 'cost-overview: styles');
 
   const translate = createTranslator(ctx);
   const Entry = createEntry(ctx, translate);
@@ -304,7 +303,7 @@ export function apply(ctx) {
       name: 'conversation.composer.dock',
       id: 'cost-overview',
       order: 2,
-      registrant: '@dawn0608/dsh-cost-overview',
+      locale: NS,
     }, Entry);
   });
 }

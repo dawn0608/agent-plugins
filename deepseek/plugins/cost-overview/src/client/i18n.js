@@ -48,7 +48,7 @@ DICTS.en = {
   pillBalanceUnknown: 'Balance —',
   pillBalanceLoading: 'Balance …',
   pillSeparator: '·',
-  panelTitle: 'Cost Overview',
+  panelTitle: 'Cost overview',
   costTitle: 'Session cost',
   modelLabel: 'Model',
   callsLabel: 'Model requests',
