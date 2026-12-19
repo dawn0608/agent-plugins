@@ -9,10 +9,10 @@
 ## 常用命令
 
 - Claude 块：
-  - `claude plugin validate .`
-  - `claude plugin validate claude/plugins/status-bar`
-  - `claude plugin validate claude/plugins/desktop-notify`
-  - `claude plugin validate claude/plugins/mcp-hub`
+  - `claude plugin validate --strict .`
+  - `claude plugin validate --strict claude/plugins/status-bar`
+  - `claude plugin validate --strict claude/plugins/desktop-notify`
+  - `claude plugin validate --strict claude/plugins/mcp-hub`
   - `claude plugin test claude/plugins/status-bar`
   - `node --test claude/plugins/desktop-notify/test/notice.test.mjs`
   - `node --test claude/plugins/mcp-hub/test/mcp-hub.test.mjs`
@@ -29,7 +29,7 @@
 
 - `claude/plugins/`：`status-bar`、`desktop-notify`、`mcp-hub`；根 `.claude-plugin/marketplace.json` 定义 `dawn-plugins` 市场
 - `antigravity/plugins/`：`status-bar`、`desktop-notify`、`mcp-hub`（原生 `plugin.json` + `hooks.json` / `mcp_config.json`）
-- `deepseek/plugins/`：`cost-overview`、`skill-manager`，子目录内维护独立 [deepseek/AGENTS.md](deepseek/AGENTS.md)
+- `deepseek/plugins/`：`cost-overview`、`desktop-notify`、`skill-manager`，子目录内维护独立 [deepseek/AGENTS.md](deepseek/AGENTS.md)
 
 ## 项目约束
 

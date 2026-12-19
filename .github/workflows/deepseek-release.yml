@@ -1,7 +1,10 @@
 name: DeepSeek package release
 on:
   push:
-    tags: ['deepseek-cost-overview-v*','deepseek-skill-manager-v*']
+    tags:
+      - 'deepseek-cost-overview-v*'
+      - 'deepseek-desktop-notify-v*'
+      - 'deepseek-skill-manager-v*'
 permissions:
   contents: read
 jobs:

@@ -1,11 +1,12 @@
 # DeepSeek Harness 插件
 
-个人维护的 DeepSeek Harness 插件集合，包含两个独立插件，已发布到 npm：
+个人维护的 DeepSeek Harness 插件集合，包含三个独立插件，已发布到 npm：
 
 | 插件 | 说明 | 适用 DSH | npm 包 |
 | --- | --- | --- | --- |
-| [`cost-overview`](plugins/cost-overview/README.zh.md) | 在输入框下方查看当前会话的费用估算、模型明细和 DeepSeek API 账户余额 | `>=0.2.2-rc.1 <0.3.0` | `@dawn0608/dsh-cost-overview@1.0.8` |
-| [`skill-manager`](plugins/skill-manager/README.zh.md) | 搜索和预览全局技能，阅读 Markdown 并查看原仓库 | `>=0.2.2-rc.1 <0.3.0` | `@dawn0608/dsh-skill-manager@0.4.3` |
+| [`cost-overview`](plugins/cost-overview/README.zh.md) | 在输入框下方查看当前会话的费用估算、模型明细和 DeepSeek API 账户余额 | `>=0.2.2-rc.1 <0.4.0` | `@dawn0608/dsh-cost-overview@1.1.0` |
+| [`desktop-notify`](plugins/desktop-notify/README.zh.md) | 在回复完成、等待审批、提问、计划确认或任务出错时发送系统桌面通知 | `>=0.2.2-rc.1 <0.4.0` | `@dawn0608/dsh-desktop-notify@1.0.0` |
+| [`skill-manager`](plugins/skill-manager/README.zh.md) | 搜索和预览全局技能，阅读 Markdown 并查看原仓库 | `>=0.2.2-rc.1 <0.4.0` | `@dawn0608/dsh-skill-manager@0.5.0` |
 
 ## 安装、更新与卸载（AI 工具执行步骤）
 
@@ -16,6 +17,7 @@
 ```bash
 dsh plugin --profile desktop add \
   @dawn0608/dsh-cost-overview \
+  @dawn0608/dsh-desktop-notify \
   @dawn0608/dsh-skill-manager
 ```
 
@@ -30,7 +32,7 @@ node scripts/check-profile.mjs ~/.dsh/profiles/desktop
 ```bash
 npm ci
 npm run build
-dsh plugin --profile desktop add ./plugins/cost-overview ./plugins/skill-manager
+dsh plugin --profile desktop add ./plugins/cost-overview ./plugins/desktop-notify ./plugins/skill-manager
 ```
 
 ### 卸载
@@ -38,6 +40,7 @@ dsh plugin --profile desktop add ./plugins/cost-overview ./plugins/skill-manager
 ```bash
 dsh plugin --profile desktop remove \
   @dawn0608/dsh-cost-overview \
+  @dawn0608/dsh-desktop-notify \
   @dawn0608/dsh-skill-manager
 ```
 
