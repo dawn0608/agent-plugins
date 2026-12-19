@@ -138,6 +138,21 @@ test('treats skills shipped inside an official Harness package as built in', asy
   });
 });
 
+test('treats runtime skills contributed by the Host as built in', async t => {
+  const entries = [];
+  const { request } = await host(t, {
+    async snapshot() { return { skills: entries, complete: true }; },
+    async get() { return { ...entries[0], content: 'Computer use rules' }; },
+  });
+  entries.push({ name: 'computer-use', description: 'CUA rules', source: 'runtime', provider: 'dsh-cua' });
+
+  const [row] = (await request({ action: 'list' })).skills;
+  assert.equal(row.origin, 'builtin');
+  assert.deepEqual(await request({ action: 'detail', id: row.id }), {
+    body: 'Computer use rules', origin: 'builtin',
+  });
+});
+
 test('keeps custom skills outside official packages unconfirmed', async t => {
   const entries = [];
   const { base, request } = await host(t, {

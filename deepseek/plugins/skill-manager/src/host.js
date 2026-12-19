@@ -8,8 +8,12 @@ const ACTION_FIELDS = new Map([
   ['list', []], ['detail', ['id']],
 ]);
 
+// `runtime` skills are contributed by plugins mounted in the Host, such as the
+// official computer-use rules offered with CUA tools.
 async function skillProvenance(skill, provenance, shipped) {
-  if (skill.source === 'bundled' || (await shipped(skill))) return { origin: 'builtin' };
+  if (skill.source === 'bundled' || skill.source === 'runtime' || (await shipped(skill))) {
+    return { origin: 'builtin' };
+  }
   return provenance(skill);
 }
 
