@@ -1,45 +1,57 @@
 /**
  * Event-driven notification controller for DeepSeek Harness Client.
  *
- * Zero idle polling: subscribes to Host-mirrored Session state changes
- * (`sessions.list`, `uiSession.pendingInteractions`, `uiSession.sessionStatus`,
- * and `remote['api-session/status']`) and fetches rich, redacted events from
- * `GET api/desktop-notify/events?since=<cursor>` only when state transitions occur.
+ * Trigger rules are fixed on the Host (aligned with Antigravity CLI and Claude Code):
+ * reply completed, user question, plan review, and turn failure / limit.
+ * Ordinary tool-permission prompts are intentionally ignored.
  */
 
 const EVENTS_ROUTE = 'api/desktop-notify/events';
+const SOUND_ROUTE = 'api/desktop-notify/sound';
+const PLAY_SOUND_ROUTE = 'api/desktop-notify/sound/play';
 const DEDUP_WINDOW_MS = 30000;
 const DEDUP_LIMIT = 128;
 
-function cleanInline(raw, maxChars = 140) {
+const DEFAULT_SOUND_INFO = Object.freeze({
+  available: false,
+  streamable: false,
+  hostPlayable: false,
+});
+
+function cleanInline(raw, maxChars = 240) {
   if (typeof raw !== 'string') return '';
   const text = raw.replace(/\s+/g, ' ').trim();
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return text;
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join('').trimEnd()}…`;
 }
 
 function classifyPendingInteraction(item) {
   if (!item || typeof item !== 'object') return undefined;
   const rawKind = String(item.kind ?? '').toLowerCase();
-  if (rawKind.includes('plan')) return 'plan-review';
-  if (rawKind.includes('approval') || typeof item.toolName === 'string') return 'approval';
-  return 'question';
+  if (rawKind === 'plan-review' || rawKind.includes('plan')) return 'plan-review';
+  // Ignore ordinary tool-permission approvals to match Antigravity & Claude Code.
+  if (rawKind.includes('approval') || typeof item.toolName === 'string') return undefined;
+  if (rawKind === 'question' || Array.isArray(item.questions)) return 'question';
+  return undefined;
 }
 
-function extractPendingKey(sessionId, item, kind) {
-  const id = item?.id ?? item?.requestId ?? item?.callId ?? item?.questionId ?? item?.toolName ?? '';
-  return `${sessionId}:${kind}:${String(id)}`;
+function extractPendingQuestionSummary(item) {
+  const list = Array.isArray(item?.questions) ? item.questions : [];
+  const count = Math.max(1, list.length);
+  for (const q of list) {
+    const candidate = q?.question ?? q?.prompt ?? q?.title ?? q?.header;
+    if (typeof candidate === 'string' && candidate.trim() !== '') {
+      return { count, first: cleanInline(candidate, 200) };
+    }
+  }
+  const single = item?.question ?? item?.prompt ?? item?.title ?? item?.summary;
+  return { count, first: cleanInline(typeof single === 'string' ? single : '', 200) };
 }
 
-function extractPendingDetail(item) {
-  if (!item || typeof item !== 'object') return '';
-  const candidate = item.reason
-    ?? item.prompt
-    ?? item.question
-    ?? item.title
-    ?? item.summary
-    ?? (Array.isArray(item.questions) ? item.questions[0]?.question ?? item.questions[0]?.header : undefined);
-  return cleanInline(typeof candidate === 'string' ? candidate : '');
+function extractPendingCallId(item) {
+  const raw = item?.callId ?? item?.id ?? item?.questionId ?? item?.key;
+  return raw === undefined || raw === null ? '' : String(raw);
 }
 
 export function createNotifyController({
@@ -48,6 +60,7 @@ export function createNotifyController({
   translate,
   fetchImpl = globalThis.fetch?.bind(globalThis),
   NotificationImpl = globalThis.Notification,
+  AudioImpl = globalThis.Audio,
   doc = typeof document !== 'undefined' ? document : undefined,
   win = typeof window !== 'undefined' ? window : undefined,
   now = () => Date.now(),
@@ -59,21 +72,46 @@ export function createNotifyController({
   let inflight;
   let queuedPull = false;
   let pullController;
+  let soundInfo = DEFAULT_SOUND_INFO;
 
   const runningBySession = new Map();
   const seenPendingBySession = new Map();
   const recentTags = new Map();
-  const recentHostApprovalAt = new Map();
+  const recentHostQuestionAt = new Map();
   const openNotifications = new Map();
-  const openByApprovalId = new Map();
   const pendingFallbackQueue = [];
   const cleanups = [];
+  const stateListeners = new Set();
+
+  function emitState() {
+    for (const listener of stateListeners) {
+      try { listener(); } catch {}
+    }
+  }
+
+  function updateSoundInfo(next) {
+    if (!next || typeof next !== 'object') return;
+    const normalized = Object.freeze({
+      available: Boolean(next.available),
+      streamable: Boolean(next.streamable),
+      hostPlayable: Boolean(next.hostPlayable),
+    });
+    if (
+      normalized.available === soundInfo.available
+      && normalized.streamable === soundInfo.streamable
+      && normalized.hostPlayable === soundInfo.hostPlayable
+    ) {
+      return;
+    }
+    soundInfo = normalized;
+    emitState();
+  }
 
   function getSessionsService() {
     return ctx?.get?.('sessions') ?? ctx?.sessions;
   }
 
-  function getSessionTitle(sessionId, fallback = '') {
+  function getSessionTitle(sessionId, fallback = '', eventKind = 'completed') {
     if (typeof fallback === 'string' && fallback.trim() !== '') return cleanInline(fallback, 80);
     try {
       const list = getSessionsService()?.list?.getSnapshot?.();
@@ -84,7 +122,10 @@ export function createNotifyController({
     } catch {
       // Optional sessions service.
     }
-    return translate('untitledSession');
+    if (eventKind === 'question') return translate('fallbackTitleQuestion');
+    if (eventKind === 'plan-review') return translate('fallbackTitlePlan');
+    if (eventKind === 'error' || eventKind === 'blocked') return translate('fallbackTitleError');
+    return translate('fallbackTitleReply');
   }
 
   function currentMainViewSessionId() {
@@ -105,6 +146,18 @@ export function createNotifyController({
     const focused = typeof doc.hasFocus === 'function' ? doc.hasFocus() : true;
     if (!visible || !focused) return false;
     return currentMainViewSessionId() === sessionId;
+  }
+
+  function isLocalOrigin() {
+    try {
+      const loc = win?.location;
+      if (!loc) return false;
+      if (loc.protocol === 'dsh-app:') return true;
+      const host = String(loc.hostname || '').toLowerCase();
+      return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    } catch {
+      return false;
+    }
   }
 
   function pruneDedup() {
@@ -132,50 +185,38 @@ export function createNotifyController({
     pruneDedup();
   }
 
-  function shouldNotifyKind(prefs, kind) {
-    if (!prefs.enabled) return false;
-    if (kind === 'completed') return prefs.onCompleted;
-    if (kind === 'error' || kind === 'blocked') return prefs.onError;
-    if (kind === 'approval' || kind === 'question' || kind === 'plan-review') return prefs.onInteraction;
-    return true;
-  }
-
   function formatNotification(event) {
-    const session = getSessionTitle(event.sessionId, event.sessionTitle);
-    const bodyText = cleanInline(event.body ?? '');
+    const title = getSessionTitle(event.sessionId, event.sessionTitle, event.kind);
+    const bodyText = cleanInline(event.body ?? '', 240);
     switch (event.kind) {
       case 'error':
-        return {
-          title: translate('titleError', { session }),
-          body: bodyText || translate('bodyErrorFallback'),
-        };
+        return { title, body: bodyText || translate('bodyErrorFallback') };
       case 'blocked':
         return {
-          title: translate('titleBlocked', { session }),
-          body: bodyText || translate('bodyBlockedFallback'),
-        };
-      case 'approval':
-        return {
-          title: translate('titleApproval', { session }),
-          body: bodyText || (event.toolName
-            ? translate('bodyApprovalWithTool', { tool: event.toolName })
-            : translate('bodyApprovalFallback')),
-        };
-      case 'question':
-        return {
-          title: translate('titleQuestion', { session }),
-          body: bodyText || translate('bodyQuestionFallback'),
+          title,
+          body: bodyText || (event.reasonKind === 'max-tokens'
+            ? translate('bodyMaxTokensFallback')
+            : translate('bodyBlockedFallback')),
         };
       case 'plan-review':
-        return {
-          title: translate('titlePlanReview', { session }),
-          body: bodyText || translate('bodyPlanReviewFallback'),
-        };
+        return { title, body: translate('bodyPlanReview') };
+      case 'question': {
+        const count = Math.max(1, Number(event.questionCount) || 1);
+        if (bodyText !== '') {
+          return {
+            title,
+            body: cleanInline(
+              count > 1
+                ? translate('bodyQuestionMany', { count, question: bodyText })
+                : translate('bodyQuestionOne', { question: bodyText }),
+              240,
+            ),
+          };
+        }
+        return { title, body: translate('bodyQuestionFallback', { count }) };
+      }
       default:
-        return {
-          title: translate('titleCompleted', { session }),
-          body: bodyText || translate('bodyCompletedFallback'),
-        };
+        return { title, body: bodyText };
     }
   }
 
@@ -191,6 +232,33 @@ export function createNotifyController({
     }
   }
 
+  async function playSharedSound() {
+    if (!soundInfo.available) return false;
+    if (soundInfo.streamable && typeof AudioImpl === 'function') {
+      try {
+        const audio = new AudioImpl(SOUND_ROUTE);
+        const result = audio.play?.();
+        if (result && typeof result.then === 'function') await result;
+        return true;
+      } catch {
+        // Fall through to local Host playback (e.g. autoplay policy before interaction).
+      }
+    }
+    if (soundInfo.hostPlayable && isLocalOrigin() && typeof fetchImpl === 'function') {
+      try {
+        const response = await fetchImpl(PLAY_SOUND_ROUTE, {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        return Boolean(response?.ok);
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
   function trackNotification(notification, event) {
     if (!notification || typeof notification !== 'object') return;
     const key = event.tag || `${event.sessionId || 'global'}:${now()}`;
@@ -199,13 +267,9 @@ export function createNotifyController({
       try { existing.close?.(); } catch {}
     }
     openNotifications.set(key, notification);
-    if (event.approvalId) openByApprovalId.set(event.approvalId, notification);
 
     const release = () => {
       if (openNotifications.get(key) === notification) openNotifications.delete(key);
-      if (event.approvalId && openByApprovalId.get(event.approvalId) === notification) {
-        openByApprovalId.delete(event.approvalId);
-      }
     };
 
     notification.onclose = release;
@@ -225,13 +289,6 @@ export function createNotifyController({
     };
   }
 
-  function closeApprovalNotification(approvalId) {
-    const handle = openByApprovalId.get(approvalId);
-    if (!handle) return;
-    openByApprovalId.delete(approvalId);
-    try { handle.close?.(); } catch {}
-  }
-
   function closeViewedSessionNotifications() {
     if (!doc || doc.visibilityState !== 'visible') return;
     if (typeof doc.hasFocus === 'function' && !doc.hasFocus()) return;
@@ -249,7 +306,7 @@ export function createNotifyController({
     if (!active && !bypassDnd) return false;
     const prefs = prefsStore.getSnapshot();
     if (!bypassDnd) {
-      if (!shouldNotifyKind(prefs, event.kind)) return false;
+      if (!prefs.enabled) return false;
       if (prefs.onlyWhenBackground && isViewingSession(event.sessionId)) return false;
       if (wasRecentlyNotified(event.tag)) return false;
     }
@@ -261,13 +318,22 @@ export function createNotifyController({
     const { title, body } = event.title && event.body
       ? { title: event.title, body: event.body }
       : formatNotification(event);
+    if (!body) return false;
 
     markNotified(event.tag);
+
+    const useCustomSound = prefs.sound && soundInfo.available;
+    let customPlayed = false;
+    if (useCustomSound) {
+      customPlayed = await playSharedSound();
+    }
+
     try {
       const notification = new NotificationImpl(title, {
         body,
         tag: event.tag,
-        silent: !prefs.sound,
+        // Avoid double sound when our shared custom sound already played.
+        silent: !prefs.sound || customPlayed,
       });
       trackNotification(notification, event);
       return true;
@@ -279,16 +345,15 @@ export function createNotifyController({
   function flushPendingFallbacks() {
     const items = pendingFallbackQueue.splice(0, pendingFallbackQueue.length);
     for (const fallback of items) {
-      if (fallback.kind === 'approval') {
-        const lastHost = recentHostApprovalAt.get(fallback.sessionId) ?? 0;
-        if (now() - lastHost < 5000) continue;
-      }
+      const lastHost = recentHostQuestionAt.get(fallback.sessionId) ?? 0;
+      if (now() - lastHost < 5000) continue;
       void dispatchEvent(fallback);
     }
   }
 
   async function pullHostEvents({ baseline = false } = {}) {
-    if (!active || typeof fetchImpl !== 'function') return;
+    if (!active && !baseline) return;
+    if (typeof fetchImpl !== 'function') return;
     if (inflight !== undefined) {
       if (!baseline) queuedPull = true;
       return inflight;
@@ -311,7 +376,9 @@ export function createNotifyController({
         });
         if (!response?.ok) return;
         const payload = await response.json();
-        if (!active || !payload || payload.ok !== true) return;
+        if (!payload || payload.ok !== true) return;
+
+        updateSoundInfo(payload.sound);
 
         if (payload.bootId !== bootId) {
           bootId = payload.bootId;
@@ -323,14 +390,10 @@ export function createNotifyController({
         cursor = Math.max(cursor ?? 0, Number(payload.cursor) || 0);
         initialized = true;
 
-        const resolvedSet = new Set(Array.isArray(payload.resolvedApprovals) ? payload.resolvedApprovals : []);
-        for (const approvalId of resolvedSet) closeApprovalNotification(approvalId);
-
-        if (!baseline && Array.isArray(payload.events)) {
+        if (active && !baseline && Array.isArray(payload.events)) {
           for (const event of payload.events) {
-            if (event.kind === 'approval') {
-              recentHostApprovalAt.set(event.sessionId, now());
-              if (event.approvalId && resolvedSet.has(event.approvalId)) continue;
+            if (event.kind === 'question' || event.kind === 'plan-review') {
+              recentHostQuestionAt.set(event.sessionId, now());
             }
             await dispatchEvent(event);
           }
@@ -382,16 +445,18 @@ export function createNotifyController({
     for (const [sessionId, item] of pending.entries()) {
       const kind = classifyPendingInteraction(item);
       if (!kind) continue;
-      const key = extractPendingKey(sessionId, item, kind);
+      const callId = extractPendingCallId(item);
+      const key = `${sessionId}:${kind}:${callId}`;
       if (seenPendingBySession.get(sessionId) === key) continue;
       seenPendingBySession.set(sessionId, key);
       shouldPull = true;
+      const summary = kind === 'question' ? extractPendingQuestionSummary(item) : { count: 1, first: '' };
       pendingFallbackQueue.push({
         kind,
         sessionId,
-        toolName: typeof item?.toolName === 'string' ? cleanInline(item.toolName, 60) : '',
-        body: extractPendingDetail(item),
-        tag: `dsh:pending:${key}`,
+        questionCount: summary.count,
+        body: summary.first,
+        tag: `dsh:question:${sessionId}:${callId || key}`,
       });
     }
 
@@ -427,7 +492,6 @@ export function createNotifyController({
     if (active) return;
     active = true;
 
-    // Seed baseline state without replaying historical notifications.
     const list = getSessionsService()?.list?.getSnapshot?.();
     if (list?.byId) {
       for (const [id, row] of Object.entries(list.byId)) {
@@ -439,7 +503,7 @@ export function createNotifyController({
     if (initialPending instanceof Map) {
       for (const [sessionId, item] of initialPending.entries()) {
         const kind = classifyPendingInteraction(item);
-        if (kind) seenPendingBySession.set(sessionId, extractPendingKey(sessionId, item, kind));
+        if (kind) seenPendingBySession.set(sessionId, `${sessionId}:${kind}:${extractPendingCallId(item)}`);
       }
     }
 
@@ -449,15 +513,10 @@ export function createNotifyController({
     const releasePending = uiSession?.pendingInteractions?.subscribe?.(observePendingSnapshot);
     if (typeof releasePending === 'function') cleanups.push(releasePending);
 
-    const attachStatusService = statusSvc => {
-      if (!statusSvc || typeof statusSvc.subscribe !== 'function') return;
-      const release = statusSvc.subscribe(observeSessionStatusSnapshot);
-      if (typeof release === 'function') cleanups.push(release);
-    };
-
     const existingStatus = ctx?.get?.('uiSession.sessionStatus') ?? uiSession?.sessionStatus;
-    if (existingStatus) {
-      attachStatusService(existingStatus);
+    if (existingStatus && typeof existingStatus.subscribe === 'function') {
+      const release = existingStatus.subscribe(observeSessionStatusSnapshot);
+      if (typeof release === 'function') cleanups.push(release);
     } else if (typeof ctx?.inject === 'function') {
       try {
         ctx.inject(['uiSession.sessionStatus'], subCtx => {
@@ -509,7 +568,6 @@ export function createNotifyController({
       try { handle.close?.(); } catch {}
     }
     openNotifications.clear();
-    openByApprovalId.clear();
     pendingFallbackQueue.length = 0;
   }
 
@@ -518,8 +576,18 @@ export function createNotifyController({
     return NotificationImpl.permission || 'default';
   }
 
+  function soundState() {
+    return soundInfo;
+  }
+
+  function subscribeState(listener) {
+    stateListeners.add(listener);
+    return () => stateListeners.delete(listener);
+  }
+
   async function sendTest() {
     if (typeof NotificationImpl !== 'function') return { ok: false, reason: 'unsupported' };
+    if (!initialized) await pullHostEvents({ baseline: true });
     const permission = await ensurePermission();
     if (permission !== 'granted') return { ok: false, reason: 'denied' };
     const ok = await dispatchEvent({
@@ -536,6 +604,8 @@ export function createNotifyController({
     stop,
     pullHostEvents,
     permissionState,
+    soundState,
+    subscribeState,
     sendTest,
   };
 }

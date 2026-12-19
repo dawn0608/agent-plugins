@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
 import { Button, Input, Tag } from '../../src/client/host-controls.js';
+import { Switch } from '../../src/client/host-switch.js';
 import { Tooltip } from '../../src/client/host-tooltip.js';
 
 test('native controls preserve input attributes and do not create a nested button', () => {
@@ -16,6 +17,13 @@ test('native controls preserve input attributes and do not create a nested butto
   assert.equal((button.match(/<button/g) || []).length, 1);
   assert.match(button, /disabled=""/);
   assert.match(renderToStaticMarkup(h(Tag, { tone: 'warning' }, 'Read only')), /data-tone="warning"/);
+  assert.match(renderToStaticMarkup(h(Tag, { tone: 'success' }, 'Allowed')), /data-tone="success"/);
+  const sw = renderToStaticMarkup(h(Switch, { checked: true, label: 'Enable notifications', onChange() {} }));
+  assert.match(sw, /role="switch"/);
+  assert.match(sw, /aria-checked="true"/);
+  assert.match(sw, /aria-label="Enable notifications"/);
+  assert.match(sw, /dshui_switch_switch/);
+  assert.match(sw, /dshui_switch_thumb/);
 });
 
 test('tooltip resets pointerFocus after pointerleave or pointercancel without focus', async t => {

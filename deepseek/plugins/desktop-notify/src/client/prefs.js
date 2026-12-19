@@ -1,5 +1,6 @@
 /**
- * Persistent preference store for desktop-notify (localStorage + external store API).
+ * Minimal persistent preferences for desktop-notify.
+ * Notification trigger categories are fixed on the Host and not exposed in UI.
  */
 
 export const STORAGE_KEY = 'dsh-desktop-notify:prefs:v1';
@@ -8,9 +9,6 @@ export const DEFAULT_PREFS = Object.freeze({
   enabled: true,
   onlyWhenBackground: true,
   sound: true,
-  onCompleted: true,
-  onInteraction: true,
-  onError: true,
 });
 
 function sanitizePrefs(raw) {
@@ -21,9 +19,6 @@ function sanitizePrefs(raw) {
       ? input.onlyWhenBackground
       : DEFAULT_PREFS.onlyWhenBackground,
     sound: typeof input.sound === 'boolean' ? input.sound : DEFAULT_PREFS.sound,
-    onCompleted: typeof input.onCompleted === 'boolean' ? input.onCompleted : DEFAULT_PREFS.onCompleted,
-    onInteraction: typeof input.onInteraction === 'boolean' ? input.onInteraction : DEFAULT_PREFS.onInteraction,
-    onError: typeof input.onError === 'boolean' ? input.onError : DEFAULT_PREFS.onError,
   });
 }
 

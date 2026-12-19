@@ -1,36 +1,33 @@
 /**
- * Native-styled notification settings rows mounted inside
+ * Minimal native-styled notification settings mounted inside
  * `settings.general.group.notifications.item`.
  *
- * Uses pure HTML elements + host `--dsw-*` CSS tokens without importing
- * any private `@deepseek-ai/dsh-client*` module.
+ * Reuses shared `host-controls` (`Button`, `Switch`, `Tag`) and mirrors the
+ * exact row spacing, typography, and `--dsw-alias-*` tokens of DeepSeek Harness
+ * General Settings (`DeveloperToolsRow`). Trigger categories are fixed on Host.
  */
 import * as React from 'react';
+import { Button, Tag } from '../../../../src/client/host-controls.js';
+import { Switch } from '../../../../src/client/host-switch.js';
 
 const h = React.createElement;
 
-function ToggleSwitch({ checked, disabled, label, onChange }) {
-  return h('button', {
-    type: 'button',
-    role: 'switch',
-    'aria-checked': Boolean(checked),
-    'aria-label': label,
-    disabled: Boolean(disabled),
-    className: `dshntf_switch${checked ? ' is-checked' : ''}`,
-    onClick: () => {
-      if (!disabled) onChange(!checked);
-    },
-  }, h('span', { className: 'dshntf_thumb', 'aria-hidden': true }));
-}
-
-function SettingRow({ title, description, checked, disabled, onChange, children }) {
+function SettingRow({ title, description, checked, disabled, onChange, meta, extra, feedback }) {
   return h('div', { className: `dshntf_row${disabled ? ' is-disabled' : ''}` },
     h('div', { className: 'dshntf_copy' },
-      h('div', { className: 'dshntf_title' }, title),
-      description ? h('div', { className: 'dshntf_desc' }, description) : null,
-      children),
-    h('div', { className: 'dshntf_control' },
-      h(ToggleSwitch, { checked, disabled, label: title, onChange })));
+      h('div', { className: 'dshntf_titleRow' },
+        h('span', { className: 'dshntf_title' }, title),
+        meta),
+      description ? h('div', { className: 'dshntf_description' }, description) : null,
+      feedback
+        ? h('div', {
+          className: `dshntf_feedback${feedback.tone === 'warn' ? ' is-error' : ''}`,
+          role: feedback.tone === 'warn' ? 'alert' : 'status',
+        }, feedback.text)
+        : null),
+    h('div', { className: 'dshntf_actions' },
+      extra,
+      h(Switch, { checked, disabled, label: title, onChange })));
 }
 
 export function createSettingsComponent(ctx, { prefsStore, controller, translate }) {
@@ -52,6 +49,11 @@ export function createSettingsComponent(ctx, { prefsStore, controller, translate
       prefsStore.subscribe,
       prefsStore.getSnapshot,
       prefsStore.getSnapshot,
+    );
+    const soundInfo = React.useSyncExternalStore(
+      controller.subscribeState,
+      controller.soundState,
+      controller.soundState,
     );
     const [permission, setPermission] = React.useState(() => controller.permissionState());
     const [busy, setBusy] = React.useState(false);
@@ -84,35 +86,28 @@ export function createSettingsComponent(ctx, { prefsStore, controller, translate
         : permission === 'unsupported'
           ? translate('permUnsupported')
           : translate('permDefault');
+    const permTone = permission === 'granted'
+      ? 'success'
+      : (permission === 'denied' || permission === 'unsupported')
+        ? 'warning'
+        : 'neutral';
 
     const subDisabled = !prefs.enabled;
 
-    return h('div', { className: 'dshntf_group' },
-      h('div', { className: 'dshntf_row dshntf_header' },
-        h('div', { className: 'dshntf_copy' },
-          h('div', { className: 'dshntf_titleRow' },
-            h('span', { className: 'dshntf_title' }, translate('enableLabel')),
-            h('span', { className: `dshntf_badge is-${permission}` }, permLabel)),
-          h('div', { className: 'dshntf_desc' }, translate('sectionDesc')),
-          feedback
-            ? h('div', {
-              className: `dshntf_feedback is-${feedback.tone}`,
-              role: feedback.tone === 'warn' ? 'alert' : 'status',
-            }, feedback.text)
-            : null),
-        h('div', { className: 'dshntf_actions' },
-          h('button', {
-            type: 'button',
-            className: 'dshntf_button',
-            disabled: busy || permission === 'unsupported',
-            onClick: onTest,
-          }, translate('testButton')),
-          h(ToggleSwitch, {
-            checked: prefs.enabled,
-            disabled: false,
-            label: translate('enableLabel'),
-            onChange: value => prefsStore.update({ enabled: value }),
-          }))),
+    return h('div', { className: 'dshntf_list' },
+      h(SettingRow, {
+        title: translate('enableLabel'),
+        description: translate('enableDesc'),
+        checked: prefs.enabled,
+        disabled: false,
+        onChange: value => prefsStore.update({ enabled: value }),
+        meta: h(Tag, { tone: permTone }, permLabel),
+        feedback,
+        extra: h(Button, {
+          disabled: busy || permission === 'unsupported',
+          onClick: onTest,
+        }, translate('testButton')),
+      }),
       h(SettingRow, {
         title: translate('backgroundLabel'),
         description: translate('backgroundDesc'),
@@ -122,31 +117,10 @@ export function createSettingsComponent(ctx, { prefsStore, controller, translate
       }),
       h(SettingRow, {
         title: translate('soundLabel'),
-        description: translate('soundDesc'),
+        description: soundInfo.available ? translate('soundDescShared') : translate('soundDescDefault'),
         checked: prefs.sound,
         disabled: subDisabled,
         onChange: value => prefsStore.update({ sound: value }),
-      }),
-      h(SettingRow, {
-        title: translate('onCompletedLabel'),
-        description: translate('onCompletedDesc'),
-        checked: prefs.onCompleted,
-        disabled: subDisabled,
-        onChange: value => prefsStore.update({ onCompleted: value }),
-      }),
-      h(SettingRow, {
-        title: translate('onInteractionLabel'),
-        description: translate('onInteractionDesc'),
-        checked: prefs.onInteraction,
-        disabled: subDisabled,
-        onChange: value => prefsStore.update({ onInteraction: value }),
-      }),
-      h(SettingRow, {
-        title: translate('onErrorLabel'),
-        description: translate('onErrorDesc'),
-        checked: prefs.onError,
-        disabled: subDisabled,
-        onChange: value => prefsStore.update({ onError: value }),
       }));
   }
 

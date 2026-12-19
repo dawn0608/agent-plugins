@@ -1,0 +1,48 @@
+/* Adapted from DeepSeek Harness ui-primitives Switch.module.css (MIT). See THIRD_PARTY_NOTICES.md. */
+.dshui_switch_switch {
+  box-sizing: border-box;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--dsw-alias-border-l3);
+  cursor: pointer;
+}
+
+.dshui_switch_switch[aria-checked='true'] {
+  background: var(--dsw-alias-brand-primary);
+}
+
+.dshui_switch_switch:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.dshui_switch_switch:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.dshui_switch_thumb {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-label-primary-foreground);
+  transition: transform 0.12s;
+}
+
+.dshui_switch_switch[aria-checked='false'] .dshui_switch_thumb {
+  background: var(--dsw-alias-switch-thumb);
+}
+
+.dshui_switch_switch[aria-checked='true'] .dshui_switch_thumb {
+  transform: translate(16px);
+}

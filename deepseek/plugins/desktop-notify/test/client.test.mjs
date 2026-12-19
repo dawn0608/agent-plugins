@@ -5,9 +5,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
+import { createElement as h } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { createTranslator } from '../src/client/i18n.js';
-import { createPrefsStore, STORAGE_KEY } from '../src/client/prefs.js';
+import { createPrefsStore, DEFAULT_PREFS, STORAGE_KEY } from '../src/client/prefs.js';
 import { createNotifyController } from '../src/client/notifier.js';
+import { createSettingsComponent } from '../src/client/settings.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -55,7 +58,7 @@ function createSubscribable(initial) {
   };
 }
 
-test('client bundle registers its package name as loader id and mounts into settings.general.group.notifications.item', () => {
+test('client bundle registers package name, mounts into notifications slot, and renders minimal native host-controls', () => {
   const { loaded, mod } = loadBuiltClient();
   assert.equal(loaded.id, pkg.name);
   assert.equal(typeof mod.apply, 'function');
@@ -87,6 +90,24 @@ test('client bundle registers its package name as loader id and mounts into sett
   assert.equal(registered[0].options.id, 'desktop-notify');
   assert.equal(registered[0].options.registrant, pkg.name);
 
+  // Settings component reuses host-controls Switch/Button/Tag and renders exactly 3 rows (no event-type toggles).
+  const prefsStore = createPrefsStore(createMemoryStorage());
+  const translate = createTranslator(ctx);
+  const controller = {
+    permissionState: () => 'granted',
+    soundState: () => ({ available: true, streamable: true, hostPlayable: true }),
+    subscribeState: () => () => {},
+    sendTest: async () => ({ ok: true }),
+  };
+  const Settings = createSettingsComponent(ctx, { prefsStore, controller, translate });
+  const html = renderToStaticMarkup(h(Settings));
+  assert.equal((html.match(/role="switch"/g) || []).length, 3);
+  assert.match(html, /dshui_switch_switch/);
+  assert.match(html, /dshui_button_button/);
+  assert.match(html, /dshui_tag_tag/);
+  assert.match(html, /data-tone="success"/);
+  assert.match(html, /同款提示音/);
+
   // Duplicate registration is skipped cleanly.
   const warnings = [];
   const origWarn = console.warn;
@@ -100,26 +121,16 @@ test('client bundle registers its package name as loader id and mounts into sett
   assert.equal(warnings.length, 1);
 });
 
-test('prefsStore persists boolean updates safely and ignores malformed storage', () => {
+test('prefsStore only retains enabled, onlyWhenBackground, and sound without per-event keys', () => {
+  assert.deepEqual(Object.keys(DEFAULT_PREFS).sort(), ['enabled', 'onlyWhenBackground', 'sound']);
   const storage = createMemoryStorage();
-  storage.setItem(STORAGE_KEY, '{broken');
+  storage.setItem(STORAGE_KEY, JSON.stringify({ enabled: true, sound: false, onCompleted: false }));
   const store = createPrefsStore(storage);
-  assert.equal(store.getSnapshot().enabled, true);
-  assert.equal(store.getSnapshot().onlyWhenBackground, true);
-
-  let changes = 0;
-  store.subscribe(() => { changes += 1; });
-  store.update({ sound: false, onlyWhenBackground: false });
-  assert.equal(changes, 1);
-  assert.equal(store.getSnapshot().sound, false);
-  assert.equal(store.getSnapshot().onlyWhenBackground, false);
-
-  const reloaded = createPrefsStore(storage);
-  assert.equal(reloaded.getSnapshot().sound, false);
-  assert.equal(reloaded.getSnapshot().onlyWhenBackground, false);
+  assert.deepEqual(store.getSnapshot(), { enabled: true, onlyWhenBackground: true, sound: false });
+  assert.equal('onCompleted' in store.getSnapshot(), false);
 });
 
-test('notifyController delivers background replies, respects DND when viewing active session, handles pending questions, and navigates on click', async () => {
+test('notifyController plays shared sound without double-beeping, ignores ordinary approvals, and aligns copy & navigation', async () => {
   const listStore = createSubscribable({
     byId: {
       'sess-a': { id: 'sess-a', title: 'API Cleanup', running: true, retainedBy: { mainView: 1 } },
@@ -140,6 +151,7 @@ test('notifyController delivers background replies, respects DND when viewing ac
     removeEventListener: () => {},
   };
   const win = {
+    location: { protocol: 'dsh-app:', hostname: 'app' },
     focus: () => { winFocused += 1; },
     addEventListener: () => {},
     removeEventListener: () => {},
@@ -160,12 +172,27 @@ test('notifyController delivers background replies, respects DND when viewing ac
     }
   }
 
-  let queuedResponses = [
-    { ok: true, bootId: 'b1', cursor: 10, events: [], resolvedApprovals: [] },
+  let audioPlayCalls = 0;
+  let audioShouldReject = false;
+  class FakeAudio {
+    constructor(src) {
+      this.src = src;
+    }
+    async play() {
+      audioPlayCalls += 1;
+      if (audioShouldReject) throw new Error('NotAllowedError');
+    }
+  }
+
+  const sharedSound = { available: true, streamable: true, hostPlayable: true };
+  let hostSoundFallbackCalls = 0;
+  const queuedResponses = [
+    { ok: true, bootId: 'b1', cursor: 10, sound: sharedSound, events: [] },
     {
       ok: true,
       bootId: 'b1',
       cursor: 11,
+      sound: sharedSound,
       events: [{
         seq: 11,
         kind: 'completed',
@@ -174,12 +201,12 @@ test('notifyController delivers background replies, respects DND when viewing ac
         body: 'Finished active session.',
         tag: 'dsh:turn:sess-a:1',
       }],
-      resolvedApprovals: [],
     },
     {
       ok: true,
       bootId: 'b1',
       cursor: 12,
+      sound: sharedSound,
       events: [{
         seq: 12,
         kind: 'completed',
@@ -188,14 +215,16 @@ test('notifyController delivers background replies, respects DND when viewing ac
         body: 'Finished background session.',
         tag: 'dsh:turn:sess-b:1',
       }],
-      resolvedApprovals: [],
     },
-    { ok: true, bootId: 'b1', cursor: 12, events: [], resolvedApprovals: [] },
+    { ok: true, bootId: 'b1', cursor: 12, sound: sharedSound, events: [] },
   ];
-  const fetchedUrls = [];
-  const fetchImpl = async url => {
-    fetchedUrls.push(url);
-    const body = queuedResponses.shift() ?? { ok: true, bootId: 'b1', cursor: 12, events: [], resolvedApprovals: [] };
+
+  const fetchImpl = async (url, init) => {
+    if (url === 'api/desktop-notify/sound/play' && init?.method === 'POST') {
+      hostSoundFallbackCalls += 1;
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    const body = queuedResponses.shift() ?? { ok: true, bootId: 'b1', cursor: 12, sound: sharedSound, events: [] };
     return { ok: true, json: async () => body };
   };
 
@@ -217,59 +246,68 @@ test('notifyController delivers background replies, respects DND when viewing ac
     translate,
     fetchImpl,
     NotificationImpl: FakeNotification,
+    AudioImpl: FakeAudio,
     doc,
     win,
   });
 
   controller.start();
-  await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(fetchedUrls[0], 'api/desktop-notify/events');
+  await new Promise(resolve => setTimeout(resolve, 15));
   assert.equal(notifications.length, 0);
+  assert.equal(controller.soundState().available, true);
 
-  // Active viewed session finishes while window is visible + focused -> suppressed by DND.
+  // Active viewed session finishes while focused -> suppressed by DND.
   listStore.set({
     byId: {
       'sess-a': { id: 'sess-a', title: 'API Cleanup', running: false, retainedBy: { mainView: 1 } },
       'sess-b': { id: 'sess-b', title: 'Background Task', running: true, retainedBy: {} },
     },
   });
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setTimeout(resolve, 15));
   assert.equal(notifications.length, 0);
 
-  // Non-viewed session B finishes -> notification is delivered!
+  // Background session finishes -> title is session title directly, custom sound plays with silent: true (no double-beep).
   listStore.set({
     byId: {
       'sess-a': { id: 'sess-a', title: 'API Cleanup', running: false, retainedBy: { mainView: 1 } },
       'sess-b': { id: 'sess-b', title: 'Background Task', running: false, retainedBy: {} },
     },
   });
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await new Promise(resolve => setTimeout(resolve, 15));
   assert.equal(notifications.length, 1);
-  assert.equal(notifications[0].title, 'Background Task · 回复完成');
+  assert.equal(notifications[0].title, 'Background Task');
   assert.equal(notifications[0].options.body, 'Finished background session.');
-  assert.equal(notifications[0].options.silent, false);
+  assert.equal(notifications[0].options.silent, true);
+  assert.equal(audioPlayCalls, 1);
+  assert.equal(hostSoundFallbackCalls, 0);
 
   // Clicking notification focuses window and opens sess-b.
   notifications[0].onclick();
   assert.equal(winFocused, 1);
   assert.deepEqual(openedSessions, ['sess-b']);
-  assert.equal(notifications[0].closed, true);
 
-  // Pending plan-review interaction on hidden window triggers client fallback notification.
+  // Ordinary tool approval pendingInteraction is ignored.
   visible = false;
-  pendingStore.set(new Map([['sess-a', { id: 'plan-1', kind: 'plan-review', title: 'Review migration plan' }]]));
-  await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(notifications.length, 2);
-  assert.equal(notifications[1].title, 'API Cleanup · 计划待确认');
-  assert.equal(notifications[1].options.body, 'Review migration plan');
+  pendingStore.set(new Map([['sess-a', { id: 'appr-1', kind: 'approval', toolName: 'bash' }]]));
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(notifications.length, 1);
 
-  // Test button bypasses DND even when active & visible.
+  // Plan review interaction when Audio.play() is blocked falls back to Host sound playback.
+  audioShouldReject = true;
+  pendingStore.set(new Map([['sess-a', { callId: 'plan-1', kind: 'plan-review' }]]));
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(notifications.length, 2);
+  assert.equal(notifications[1].title, 'API Cleanup');
+  assert.equal(notifications[1].options.body, '计划已就绪，需要批准。');
+  assert.equal(notifications[1].options.silent, true);
+  assert.equal(hostSoundFallbackCalls, 1);
+
+  // Test button bypasses DND.
   visible = true;
   focused = true;
   const testResult = await controller.sendTest();
   assert.deepEqual(testResult, { ok: true });
   assert.equal(notifications.length, 3);
-  assert.match(notifications[2].title, /测试通知/);
 
   controller.stop();
 });

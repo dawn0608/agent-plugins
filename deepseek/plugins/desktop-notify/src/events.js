@@ -1,11 +1,23 @@
 /**
- * Pure Host-side event buffer and Session event classifier for desktop-notify.
+ * Pure Host-side event buffer and fixed notification policy aligned with
+ * Antigravity CLI and Claude Code desktop-notify:
+ *   1. Reply completed (`turn/end` completed with non-empty assistant reply)
+ *   2. User question (`user-questions/request` non-plan-review)
+ *   3. Plan approval (`user-questions/request` plan-review)
+ *   4. Turn failed or hit a limit (`turn/end` error / max-tokens / blocked)
+ *
+ * Subagent sessions, user cancellations/interrupts, empty replies, and ordinary
+ * tool permission prompts are silently ignored.
  */
 import { randomUUID } from 'node:crypto';
-import { extractAssistantText, extractErrorSummary, plainText } from './redact.js';
+import {
+  extractErrorSummary,
+  extractMessageText,
+  extractQuestionSummary,
+  plainText,
+} from './redact.js';
 
 const MAX_EVENTS = 64;
-const MAX_RESOLVED = 64;
 const MAX_SESSIONS = 128;
 
 /** Subagent and delegated sessions are background work and should not spam notifications. */
@@ -15,6 +27,14 @@ export function isSubagentSession(session) {
   if (header.origin === 'subagent' || header.origin === 'side') return true;
   if (Number(header.delegationDepth) > 0) return true;
   return false;
+}
+
+export function isPlanReviewQuestions(questions) {
+  if (!Array.isArray(questions)) return false;
+  return questions.some(item => {
+    const kind = String(item?.intent?.kind ?? item?.kind ?? '').toLowerCase();
+    return kind === 'plan-review';
+  });
 }
 
 function touchLru(map, key, value, limit) {
@@ -30,13 +50,12 @@ function touchLru(map, key, value, limit) {
 export function createNotificationTracker({ bootId = randomUUID(), now = () => Date.now(), resolveTitle } = {}) {
   let seq = 0;
   const events = [];
-  const resolvedApprovals = [];
   const sessions = new Map();
 
   function stateOf(sessionId, session) {
     let state = sessions.get(sessionId);
     if (state === undefined) {
-      state = { title: '', lastReply: '' };
+      state = { title: '', firstPrompt: '', lastReply: '' };
     }
     if (state.title === '' && typeof session?.header?.title === 'string' && session.header.title.trim() !== '') {
       state.title = plainText(session.header.title, 80);
@@ -59,15 +78,6 @@ export function createNotificationTracker({ bootId = randomUUID(), now = () => D
     return record;
   }
 
-  function pushResolved(approvalId) {
-    if (typeof approvalId !== 'string' || approvalId === '') return;
-    seq += 1;
-    resolvedApprovals.push({ seq, id: approvalId });
-    if (resolvedApprovals.length > MAX_RESOLVED) {
-      resolvedApprovals.splice(0, resolvedApprovals.length - MAX_RESOLVED);
-    }
-  }
-
   function observe(session, event) {
     if (!session || typeof session.id !== 'string' || !event || typeof event !== 'object') return undefined;
     if (isSubagentSession(session)) return undefined;
@@ -82,32 +92,20 @@ export function createNotificationTracker({ bootId = randomUUID(), now = () => D
         if (title !== '') state.title = title;
         return undefined;
       }
+      case 'user/message': {
+        if (state.firstPrompt === '') {
+          const text = extractMessageText(data, 80);
+          if (text !== '') state.firstPrompt = text;
+        }
+        return undefined;
+      }
       case 'turn/start': {
         state.lastReply = '';
         return undefined;
       }
       case 'assistant/message': {
-        const summary = extractAssistantText(data);
+        const summary = extractMessageText(data, 240);
         if (summary !== '') state.lastReply = summary;
-        return undefined;
-      }
-      case 'approval/asked': {
-        const approvalId = typeof data.id === 'string' ? data.id : String(data.callId ?? '');
-        const toolName = typeof data.toolName === 'string' ? plainText(data.toolName, 60) : '';
-        const reason = typeof data.reason === 'string' ? plainText(data.reason, 120) : '';
-        return pushEvent({
-          kind: 'approval',
-          sessionId,
-          sessionTitle: state.title,
-          approvalId,
-          toolName,
-          body: reason,
-          tag: `dsh:approval:${sessionId}:${approvalId || seq + 1}`,
-        });
-      }
-      case 'approval/decided': {
-        const approvalId = typeof data.id === 'string' ? data.id : String(data.requestId ?? '');
-        pushResolved(approvalId);
         return undefined;
       }
       case 'turn/end': {
@@ -123,12 +121,13 @@ export function createNotificationTracker({ bootId = randomUUID(), now = () => D
 
         const reply = state.lastReply;
         state.lastReply = '';
+        const sessionTitle = state.title || state.firstPrompt;
 
         if (reasonKind === 'error') {
           return pushEvent({
             kind: 'error',
             sessionId,
-            sessionTitle: state.title,
+            sessionTitle,
             turn,
             body: extractErrorSummary(reason),
             tag: `dsh:turn:${sessionId}:${turn}`,
@@ -139,16 +138,18 @@ export function createNotificationTracker({ bootId = randomUUID(), now = () => D
             kind: 'blocked',
             reasonKind,
             sessionId,
-            sessionTitle: state.title,
+            sessionTitle,
             turn,
-            body: reply || extractErrorSummary(reason),
+            body: reasonKind === 'max-tokens' ? extractErrorSummary(reason) : (reply || extractErrorSummary(reason)),
             tag: `dsh:turn:${sessionId}:${turn}`,
           });
         }
+        // Align with Antigravity & Claude Code: skip empty completed turns.
+        if (reply === '') return undefined;
         return pushEvent({
           kind: 'completed',
           sessionId,
-          sessionTitle: state.title,
+          sessionTitle,
           turn,
           body: reply,
           tag: `dsh:turn:${sessionId}:${turn}`,
@@ -159,31 +160,69 @@ export function createNotificationTracker({ bootId = randomUUID(), now = () => D
     }
   }
 
+  function observeQuestion(request) {
+    if (!request || typeof request !== 'object') return undefined;
+    const session = request.agent?.session ?? request.session;
+    if (isSubagentSession(session)) return undefined;
+    const sessionId = typeof request.sessionId === 'string'
+      ? request.sessionId
+      : (typeof session?.id === 'string' ? session.id : '');
+    if (sessionId === '') return undefined;
+
+    const state = stateOf(sessionId, session);
+    const sessionTitle = state.title || state.firstPrompt;
+    const callId = typeof request.callId === 'string' ? request.callId : String(request.id ?? '');
+    const questions = Array.isArray(request.questions) ? request.questions : [];
+    const planReview = String(request.kind ?? '').toLowerCase() === 'plan-review'
+      || isPlanReviewQuestions(questions);
+
+    if (planReview) {
+      return pushEvent({
+        kind: 'plan-review',
+        sessionId,
+        sessionTitle,
+        callId,
+        body: '',
+        tag: `dsh:question:${sessionId}:${callId || seq + 1}`,
+      });
+    }
+
+    const { count, first } = extractQuestionSummary(questions);
+    return pushEvent({
+      kind: 'question',
+      sessionId,
+      sessionTitle,
+      callId,
+      questionCount: count,
+      body: first,
+      tag: `dsh:question:${sessionId}:${callId || seq + 1}`,
+    });
+  }
+
   function disposeSession(session) {
     const id = typeof session === 'string' ? session : session?.id;
     if (typeof id === 'string') sessions.delete(id);
   }
 
-  function readSince(sinceParam) {
+  function readSince(sinceParam, sound) {
+    const base = { ok: true, bootId, cursor: seq, sound };
     if (sinceParam === null || sinceParam === undefined || sinceParam === '') {
-      return { ok: true, bootId, cursor: seq, events: [], resolvedApprovals: [] };
+      return { ...base, events: [] };
     }
     const parsed = Number(sinceParam);
     if (!Number.isSafeInteger(parsed) || parsed < 0) {
-      return { ok: true, bootId, cursor: seq, events: [], resolvedApprovals: [] };
+      return { ...base, events: [] };
     }
     return {
-      ok: true,
-      bootId,
-      cursor: seq,
+      ...base,
       events: events.filter(entry => entry.seq > parsed),
-      resolvedApprovals: resolvedApprovals.filter(entry => entry.seq > parsed).map(entry => entry.id),
     };
   }
 
   return {
     bootId,
     observe,
+    observeQuestion,
     disposeSession,
     readSince,
     cursor: () => seq,

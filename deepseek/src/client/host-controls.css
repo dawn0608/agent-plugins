@@ -24,6 +24,11 @@
   color: var(--dsw-alias-state-warn-primary);
 }
 
+.dshui_tag_tag[data-tone='success'] {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+}
+
 .dshui_input_wrap {
   display: inline-flex;
   align-items: center;

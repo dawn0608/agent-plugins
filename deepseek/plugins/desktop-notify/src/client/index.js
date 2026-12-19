@@ -1,9 +1,11 @@
 /**
  * Client half of @dawn0608/dsh-desktop-notify.
  *
- * Mounts the event-driven notification controller and contributes settings
- * controls to the official `settings.general.group.notifications.item` slot.
+ * Mounts the event-driven notification controller and contributes minimal
+ * native-styled controls to `settings.general.group.notifications.item`.
  */
+import controlsCss from '../../../../src/client/host-controls.css';
+import switchCss from '../../../../src/client/host-switch.css';
 import { createTranslator, registerLocale } from './i18n.js';
 import { createPrefsStore } from './prefs.js';
 import { createNotifyController } from './notifier.js';
@@ -44,7 +46,7 @@ export function apply(ctx) {
     if (styleEl || typeof document === 'undefined' || !document.head) return;
     styleEl = document.createElement('style');
     styleEl.dataset.plugin = PLUGIN_ID;
-    styleEl.textContent = css;
+    styleEl.textContent = `${controlsCss}\n${switchCss}\n${css}`;
     document.head.appendChild(styleEl);
   };
 

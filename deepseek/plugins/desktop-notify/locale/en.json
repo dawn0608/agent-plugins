@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Desktop Notify",
-    "description": "Send native desktop notifications for replies, approvals, questions, plan reviews, and failures.",
+    "description": "Send native desktop notifications for replies, questions, plan approvals, and failures.",
     "detail": "README.md"
   }
 }

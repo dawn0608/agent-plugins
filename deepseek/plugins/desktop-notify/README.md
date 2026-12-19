@@ -1,14 +1,14 @@
 # Desktop Notify
 
-Native desktop notifications for DeepSeek Harness. Receive system alerts when a turn finishes, fails, hits a limit, or pauses for your approval, question, or plan review, and click any alert to jump straight back to that session.
+Native desktop notifications for DeepSeek Harness, aligned with Antigravity CLI and Claude Code in trigger events, message style, and notification sound. Click any alert to jump straight back to that session.
 
 ## Features
 
-- Event-driven notifications with zero idle polling, using the native Web `Notification` API and DeepSeek Harness Desktop's signed bundle and icon.
-- Covers reply completion (with redacted summary), tool approvals (auto-dismissed once decided), user questions, plan reviews, and turn errors or limits.
-- Filters out background subagent sessions and user-cancelled turns automatically, and redacts API keys, bearer tokens, JWTs, and secret pairs before display.
+- Fixed backend trigger policy aligned across all three tools: completed replies (non-empty), user questions, plan approvals, and turn errors or limits.
+- Uses the same notification sound resolution chain (`DESKTOP_NOTIFY_SOUND`, or `/Applications/ChatGPT.app/Contents/Resources/codex-notification.wav` on macOS, falling back to the OS default sound) without double-beeping.
+- Automatically suppresses subagent sessions, user-cancelled turns, empty replies, and ordinary tool-permission prompts, and redacts API keys, bearer tokens, JWTs, and secret pairs before display.
 - Clicking a notification focuses the application window and opens the corresponding session.
-- Contributes native controls under **Settings → General → Notifications** for master toggle, background-only Do Not Disturb, sound, per-event switches, and a one-click test button.
+- Contributes minimal native-styled controls under **Settings → General → Notifications** reusing DeepSeek Harness control styles.
 
 ## Installation
 
@@ -22,13 +22,11 @@ Or add `@dawn0608/dsh-desktop-notify` from **Plugins → Add plugin** in DeepSee
 
 ## Usage and configuration
 
-Once installed and enabled, open **Settings → General → Notifications** to configure:
+Trigger categories are managed automatically on the Host. Open **Settings → General → Notifications** to configure:
 
-- **Enable desktop notifications**: master switch (enabled by default).
-- **Only when in background or another session**: suppresses alerts while the window is focused on the same session (enabled by default).
-- **Play notification sound**: plays the OS default notification sound (enabled by default).
-- **Event toggles**: independently toggle reply completion, approvals/questions/plan reviews, and errors/limits.
-- **Send test**: verifies system notification permission and sends an immediate test alert.
+- **Desktop notifications**: master switch (enabled by default), permission status badge, and **Send test** button.
+- **Only in background or another session**: suppresses alerts while the window is focused on the same session (enabled by default).
+- **Notification sound**: plays the matched shared sound (or OS default sound when unavailable; enabled by default). Set `DESKTOP_NOTIFY_SOUND` to use a custom `.wav` / `.caf` / `.aiff` file.
 
 Preferences are persisted locally in the client and take effect immediately without restarting.
 
