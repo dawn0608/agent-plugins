@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | [`cost-overview`](plugins/cost-overview/README.zh.md) | 在输入框下方查看当前会话的费用估算、模型明细和 DeepSeek API 账户余额 | `>=0.2.2-rc.1 <0.3.0` | `@dawn0608/dsh-cost-overview@1.0.8` |
 | [`mcp-manager`](plugins/mcp-manager/README.zh.md) | 在设置中查看当前 profile 的 STDIO 和 Streamable HTTP 服务，并启停可编辑条目 | `>=0.2.2-rc.1 <0.3.0` | `@dawn0608/dsh-mcp-manager@0.3.2` |
-| [`skill-manager`](plugins/skill-manager/README.zh.md) | 搜索和预览全局技能，阅读 Markdown 并查看原仓库 | `>=0.2.2-rc.1 <0.3.0` | `@dawn0608/dsh-skill-manager@0.4.2` |
+| [`skill-manager`](plugins/skill-manager/README.zh.md) | 搜索和预览全局技能，阅读 Markdown 并查看原仓库 | `>=0.2.2-rc.1 <0.3.0` | `@dawn0608/dsh-skill-manager@0.4.3` |
 
 ## 安装、更新与卸载（AI 工具执行步骤）
 
