@@ -61,7 +61,6 @@ export function createNotifyController({
   fetchImpl = globalThis.fetch?.bind(globalThis),
   NotificationImpl = globalThis.Notification,
   AudioImpl = globalThis.Audio,
-  doc = typeof document !== 'undefined' ? document : undefined,
   win = typeof window !== 'undefined' ? window : undefined,
   now = () => Date.now(),
 }) {
@@ -81,30 +80,14 @@ export function createNotifyController({
   const openNotifications = new Map();
   const pendingFallbackQueue = [];
   const cleanups = [];
-  const stateListeners = new Set();
-
-  function emitState() {
-    for (const listener of stateListeners) {
-      try { listener(); } catch {}
-    }
-  }
 
   function updateSoundInfo(next) {
     if (!next || typeof next !== 'object') return;
-    const normalized = Object.freeze({
+    soundInfo = Object.freeze({
       available: Boolean(next.available),
       streamable: Boolean(next.streamable),
       hostPlayable: Boolean(next.hostPlayable),
     });
-    if (
-      normalized.available === soundInfo.available
-      && normalized.streamable === soundInfo.streamable
-      && normalized.hostPlayable === soundInfo.hostPlayable
-    ) {
-      return;
-    }
-    soundInfo = normalized;
-    emitState();
   }
 
   function getSessionsService() {
@@ -126,26 +109,6 @@ export function createNotifyController({
     if (eventKind === 'plan-review') return translate('fallbackTitlePlan');
     if (eventKind === 'error' || eventKind === 'blocked') return translate('fallbackTitleError');
     return translate('fallbackTitleReply');
-  }
-
-  function currentMainViewSessionId() {
-    try {
-      const list = getSessionsService()?.list?.getSnapshot?.();
-      const byId = list?.byId;
-      if (!byId || typeof byId !== 'object') return undefined;
-      const entry = Object.values(byId).find(row => (row?.retainedBy?.mainView ?? 0) > 0);
-      return entry?.id;
-    } catch {
-      return undefined;
-    }
-  }
-
-  function isViewingSession(sessionId) {
-    if (!doc || !sessionId) return false;
-    const visible = doc.visibilityState === 'visible';
-    const focused = typeof doc.hasFocus === 'function' ? doc.hasFocus() : true;
-    if (!visible || !focused) return false;
-    return currentMainViewSessionId() === sessionId;
   }
 
   function isLocalOrigin() {
@@ -290,42 +253,22 @@ export function createNotifyController({
     };
   }
 
-  function closeViewedSessionNotifications() {
-    if (!doc || doc.visibilityState !== 'visible') return;
-    if (typeof doc.hasFocus === 'function' && !doc.hasFocus()) return;
-    const currentId = currentMainViewSessionId();
-    if (!currentId) return;
-    for (const [key, handle] of openNotifications) {
-      if (key.includes(`:${currentId}:`)) {
-        openNotifications.delete(key);
-        try { handle.close?.(); } catch {}
-      }
-    }
-  }
-
-  async function dispatchEvent(event, { bypassDnd = false } = {}) {
-    if (!active && !bypassDnd) return false;
+  async function dispatchEvent(event) {
+    if (!active) return false;
     const prefs = prefsStore.getSnapshot();
-    if (!bypassDnd) {
-      if (!prefs.enabled) return false;
-      if (prefs.onlyWhenBackground && isViewingSession(event.sessionId)) return false;
-      if (wasRecentlyNotified(event.tag)) return false;
-    }
+    if (!prefs.enabled) return false;
+    if (wasRecentlyNotified(event.tag)) return false;
 
     const permission = await ensurePermission();
-    if (permission !== 'granted') return false;
-    if (!active && !bypassDnd) return false;
+    if (permission !== 'granted' || !active) return false;
 
-    const { title, body } = event.title && event.body
-      ? { title: event.title, body: event.body }
-      : formatNotification(event);
+    const { title, body } = formatNotification(event);
     if (!body) return false;
 
     markNotified(event.tag);
 
-    const useCustomSound = prefs.sound && soundInfo.available;
     let customPlayed = false;
-    if (useCustomSound) {
+    if (soundInfo.available) {
       customPlayed = await playSharedSound();
     }
 
@@ -334,7 +277,7 @@ export function createNotifyController({
         body,
         tag: event.tag,
         // Avoid double sound when our shared custom sound already played.
-        silent: !prefs.sound || customPlayed,
+        silent: customPlayed,
       });
       trackNotification(notification, event);
       return true;
@@ -433,7 +376,6 @@ export function createNotifyController({
       if (!seenIds.has(id)) runningBySession.delete(id);
     }
 
-    closeViewedSessionNotifications();
     if (shouldPull) void pullHostEvents({ baseline: false });
   }
 
@@ -545,15 +487,6 @@ export function createNotifyController({
       }
     }
 
-    if (doc && typeof doc.addEventListener === 'function') {
-      doc.addEventListener('visibilitychange', closeViewedSessionNotifications);
-      cleanups.push(() => doc.removeEventListener('visibilitychange', closeViewedSessionNotifications));
-    }
-    if (win && typeof win.addEventListener === 'function') {
-      win.addEventListener('focus', closeViewedSessionNotifications);
-      cleanups.push(() => win.removeEventListener('focus', closeViewedSessionNotifications));
-    }
-
     void pullHostEvents({ baseline: true });
   }
 
@@ -572,41 +505,10 @@ export function createNotifyController({
     pendingFallbackQueue.length = 0;
   }
 
-  function permissionState() {
-    if (typeof NotificationImpl !== 'function') return 'unsupported';
-    return NotificationImpl.permission || 'default';
-  }
-
-  function soundState() {
-    return soundInfo;
-  }
-
-  function subscribeState(listener) {
-    stateListeners.add(listener);
-    return () => stateListeners.delete(listener);
-  }
-
-  async function sendTest() {
-    if (typeof NotificationImpl !== 'function') return { ok: false, reason: 'unsupported' };
-    if (!initialized) await pullHostEvents({ baseline: true });
-    const permission = await ensurePermission();
-    if (permission !== 'granted') return { ok: false, reason: 'denied' };
-    const ok = await dispatchEvent({
-      kind: 'test',
-      title: translate('testTitle'),
-      body: translate('testBody'),
-      tag: `dsh:test:${now()}`,
-    }, { bypassDnd: true });
-    return ok ? { ok: true } : { ok: false, reason: 'error' };
-  }
-
   return {
     start,
     stop,
     pullHostEvents,
-    permissionState,
-    soundState,
-    subscribeState,
-    sendTest,
+    ensurePermission,
   };
 }

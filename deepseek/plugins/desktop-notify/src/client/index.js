@@ -6,7 +6,6 @@
  * Styles are imported directly and emitted via `meta().stylesheets` for host
  * `DocumentStyles` management.
  */
-import '../../../../src/client/host-controls.css';
 import '../../../../src/client/host-switch.css';
 import './style.css';
 import { createTranslator, NS, registerLocale } from './i18n.js';

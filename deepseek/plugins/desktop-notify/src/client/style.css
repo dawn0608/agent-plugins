@@ -1,37 +1,16 @@
 /* Mirrors DeepSeek Harness General Settings native row layout (`DeveloperToolsRow`). */
-.dshntf_list {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
 .dshntf_row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 24px;
   padding: 16px 0;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
-}
-
-.dshntf_row:last-child {
-  border-bottom: none;
-}
-
-.dshntf_row.is-disabled .dshntf_copy {
-  opacity: 0.5;
+  min-width: 0;
 }
 
 .dshntf_copy {
   min-width: 0;
   flex: 1;
-}
-
-.dshntf_titleRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 .dshntf_title {
@@ -47,20 +26,6 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-.dshntf_feedback {
-  margin-top: 6px;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.dshntf_feedback.is-error {
-  color: var(--dsw-alias-state-error-primary);
-}
-
-.dshntf_actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+.dshntf_control {
   flex-shrink: 0;
 }

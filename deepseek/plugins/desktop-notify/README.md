@@ -5,10 +5,10 @@ Native desktop notifications for DeepSeek Harness, aligned with Antigravity CLI 
 ## Features
 
 - Fixed backend trigger policy aligned across all three tools: completed replies (non-empty), user questions, plan approvals, and turn errors or limits.
-- Uses the same notification sound resolution chain (`DESKTOP_NOTIFY_SOUND`, or `/Applications/ChatGPT.app/Contents/Resources/codex-notification.wav` on macOS, falling back to the OS default sound) without double-beeping.
+- Always notifies when enabled (regardless of window focus or active session) and plays the matched shared sound (`DESKTOP_NOTIFY_SOUND`, or `/Applications/ChatGPT.app/Contents/Resources/codex-notification.wav` on macOS, falling back to the OS default sound) without double-beeping.
 - Automatically suppresses subagent sessions, user-cancelled turns, empty replies, and ordinary tool-permission prompts, and redacts API keys, bearer tokens, JWTs, and secret pairs before display.
 - Clicking a notification focuses the application window and opens the corresponding session.
-- Contributes minimal native-styled controls under **Settings → General → Notifications** reusing DeepSeek Harness control styles.
+- Contributes a single native toggle row under **Settings → General → Notifications** reusing DeepSeek Harness switch styles.
 
 ## Installation
 
@@ -22,13 +22,13 @@ Or add `@dawn0608/dsh-desktop-notify` from **Plugins → Add plugin** in DeepSee
 
 ## Usage and configuration
 
-Trigger categories are managed automatically on the Host. Open **Settings → General → Notifications** to configure:
+Trigger categories, always-notify delivery, and sound playback are managed automatically. Open **Settings → General → Notifications** to toggle:
 
-- **Desktop notifications**: master switch (enabled by default), permission status badge, and **Send test** button.
-- **Only in background or another session**: suppresses alerts while the window is focused on the same session (enabled by default).
-- **Notification sound**: plays the matched shared sound (or OS default sound when unavailable; enabled by default). Set `soundPath` in **Plugins → Desktop notifications** (or `cordis.patch.yml`) or the `DESKTOP_NOTIFY_SOUND` environment variable to use a custom `.wav` / `.caf` / `.aiff` file.
+- **Desktop notifications**: master switch (enabled by default).
 
-Preferences are persisted locally in the client and take effect immediately without restarting.
+To use a custom `.wav` / `.caf` / `.aiff` sound file, set `soundPath` in **Plugins → Desktop notifications** (or `cordis.patch.yml`) or the `DESKTOP_NOTIFY_SOUND` environment variable.
+
+The toggle state is persisted locally in the client and takes effect immediately without restarting.
 
 ## Requirements and limitations
 

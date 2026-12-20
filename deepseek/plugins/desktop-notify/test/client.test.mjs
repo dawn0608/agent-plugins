@@ -58,7 +58,7 @@ function createSubscribable(initial) {
   };
 }
 
-test('client bundle registers package name, exposes meta().stylesheets, mounts into notifications slot, and renders minimal native host-controls', () => {
+test('client bundle registers package name, exposes meta().stylesheets, mounts into notifications slot, and renders a single native Switch row', () => {
   const { loaded, mod } = loadBuiltClient();
   assert.equal(loaded.id, pkg.name);
   assert.equal(mod.name, 'desktop-notify');
@@ -67,7 +67,6 @@ test('client bundle registers package name, exposes meta().stylesheets, mounts i
   assert.equal(typeof loaded.meta, 'function');
   const sheets = loaded.meta().stylesheets;
   assert.deepEqual(Object.keys(sheets), [
-    'shared/host-controls.css',
     'shared/host-switch.css',
     'client/style.css',
   ]);
@@ -101,23 +100,18 @@ test('client bundle registers package name, exposes meta().stylesheets, mounts i
   assert.equal(registered[0].options.locale, 'desktop-notify');
   assert.equal(registered[0].options.registrant, undefined);
 
-  // Settings component reuses host-controls Switch/Button/Tag and renders exactly 3 rows (no event-type toggles).
+  // Settings component renders only the master Switch row without permission Tag, test Button, or extra rows.
   const prefsStore = createPrefsStore(createMemoryStorage());
   const translate = createTranslator(ctx);
-  const controller = {
-    permissionState: () => 'granted',
-    soundState: () => ({ available: true, streamable: true, hostPlayable: true }),
-    subscribeState: () => () => {},
-    sendTest: async () => ({ ok: true }),
-  };
+  const controller = { ensurePermission: async () => 'granted' };
   const Settings = createSettingsComponent(ctx, { prefsStore, controller, translate });
   const html = renderToStaticMarkup(h(Settings));
-  assert.equal((html.match(/role="switch"/g) || []).length, 3);
+  assert.equal((html.match(/role="switch"/g) || []).length, 1);
   assert.match(html, /dshui_switch_switch/);
-  assert.match(html, /dshui_button_button/);
-  assert.match(html, /dshui_tag_tag/);
-  assert.match(html, /data-tone="success"/);
-  assert.match(html, /同款提示音/);
+  assert.doesNotMatch(html, /dshui_button_button/);
+  assert.doesNotMatch(html, /dshui_tag_tag/);
+  assert.match(html, />在回复完成、提问、计划审批或任务出错时自动发送系统通知</);
+  assert.doesNotMatch(html, /已允许|发送测试通知|仅在后台|通知提示音/);
 
   // Duplicate registration is skipped cleanly.
   const warnings = [];
@@ -132,16 +126,23 @@ test('client bundle registers package name, exposes meta().stylesheets, mounts i
   assert.equal(warnings.length, 1);
 });
 
-test('prefsStore only retains enabled, onlyWhenBackground, and sound without per-event keys', () => {
-  assert.deepEqual(Object.keys(DEFAULT_PREFS).sort(), ['enabled', 'onlyWhenBackground', 'sound']);
+test('prefsStore only retains enabled without background, sound, or per-event keys', () => {
+  assert.deepEqual(Object.keys(DEFAULT_PREFS), ['enabled']);
   const storage = createMemoryStorage();
-  storage.setItem(STORAGE_KEY, JSON.stringify({ enabled: true, sound: false, onCompleted: false }));
+  storage.setItem(STORAGE_KEY, JSON.stringify({
+    enabled: false,
+    onlyWhenBackground: true,
+    sound: false,
+    onCompleted: false,
+  }));
   const store = createPrefsStore(storage);
-  assert.deepEqual(store.getSnapshot(), { enabled: true, onlyWhenBackground: true, sound: false });
+  assert.deepEqual(store.getSnapshot(), { enabled: false });
+  assert.equal('onlyWhenBackground' in store.getSnapshot(), false);
+  assert.equal('sound' in store.getSnapshot(), false);
   assert.equal('onCompleted' in store.getSnapshot(), false);
 });
 
-test('notifyController plays shared sound without double-beeping, ignores ordinary approvals, and aligns copy & navigation', async () => {
+test('notifyController always notifies active and background sessions, plays shared sound without double-beeping, and respects master switch', async () => {
   const listStore = createSubscribable({
     byId: {
       'sess-a': { id: 'sess-a', title: 'API Cleanup', running: true, retainedBy: { mainView: 1 } },
@@ -152,20 +153,10 @@ test('notifyController plays shared sound without double-beeping, ignores ordina
 
   const openedSessions = [];
   let winFocused = 0;
-  let visible = true;
-  let focused = true;
 
-  const doc = {
-    get visibilityState() { return visible ? 'visible' : 'hidden'; },
-    hasFocus: () => focused,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-  };
   const win = {
     location: { protocol: 'dsh-app:', hostname: 'app' },
     focus: () => { winFocused += 1; },
-    addEventListener: () => {},
-    removeEventListener: () => {},
   };
 
   const notifications = [];
@@ -196,6 +187,7 @@ test('notifyController plays shared sound without double-beeping, ignores ordina
   }
 
   const sharedSound = { available: true, streamable: true, hostPlayable: true };
+  const noSound = { available: false, streamable: false, hostPlayable: false };
   let hostSoundFallbackCalls = 0;
   const queuedResponses = [
     { ok: true, bootId: 'b1', cursor: 10, sound: sharedSound, events: [] },
@@ -228,6 +220,34 @@ test('notifyController plays shared sound without double-beeping, ignores ordina
       }],
     },
     { ok: true, bootId: 'b1', cursor: 12, sound: sharedSound, events: [] },
+    {
+      ok: true,
+      bootId: 'b1',
+      cursor: 13,
+      sound: noSound,
+      events: [{
+        seq: 13,
+        kind: 'completed',
+        sessionId: 'sess-a',
+        sessionTitle: 'API Cleanup',
+        body: 'OS default sound turn.',
+        tag: 'dsh:turn:sess-a:2',
+      }],
+    },
+    {
+      ok: true,
+      bootId: 'b1',
+      cursor: 14,
+      sound: sharedSound,
+      events: [{
+        seq: 14,
+        kind: 'completed',
+        sessionId: 'sess-a',
+        sessionTitle: 'API Cleanup',
+        body: 'Disabled turn.',
+        tag: 'dsh:turn:sess-a:3',
+      }],
+    },
   ];
 
   const fetchImpl = async (url, init) => {
@@ -236,7 +256,7 @@ test('notifyController plays shared sound without double-beeping, ignores ordina
       hostSoundFallbackCalls += 1;
       return { ok: true, json: async () => ({ ok: true }) };
     }
-    const body = queuedResponses.shift() ?? { ok: true, bootId: 'b1', cursor: 12, sound: sharedSound, events: [] };
+    const body = queuedResponses.shift() ?? { ok: true, bootId: 'b1', cursor: 14, sound: sharedSound, events: [] };
     return { ok: true, json: async () => body };
   };
 
@@ -259,16 +279,14 @@ test('notifyController plays shared sound without double-beeping, ignores ordina
     fetchImpl,
     NotificationImpl: FakeNotification,
     AudioImpl: FakeAudio,
-    doc,
     win,
   });
 
   controller.start();
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.equal(notifications.length, 0);
-  assert.equal(controller.soundState().available, true);
 
-  // Active viewed session finishes while focused -> suppressed by DND.
+  // Active viewed session finishes in foreground -> ALWAYS notifies with shared sound and silent: true (no double-beep).
   listStore.set({
     byId: {
       'sess-a': { id: 'sess-a', title: 'API Cleanup', running: false, retainedBy: { mainView: 1 } },
@@ -276,9 +294,14 @@ test('notifyController plays shared sound without double-beeping, ignores ordina
     },
   });
   await new Promise(resolve => setTimeout(resolve, 15));
-  assert.equal(notifications.length, 0);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].title, 'API Cleanup');
+  assert.equal(notifications[0].options.body, 'Finished active session.');
+  assert.equal(notifications[0].options.silent, true);
+  assert.equal(audioPlayCalls, 1);
+  assert.equal(hostSoundFallbackCalls, 0);
 
-  // Background session finishes -> title is session title directly, custom sound plays with silent: true (no double-beep).
+  // Background session finishes -> notifies and clicking opens sess-b.
   listStore.set({
     byId: {
       'sess-a': { id: 'sess-a', title: 'API Cleanup', running: false, retainedBy: { mainView: 1 } },
@@ -286,40 +309,41 @@ test('notifyController plays shared sound without double-beeping, ignores ordina
     },
   });
   await new Promise(resolve => setTimeout(resolve, 15));
-  assert.equal(notifications.length, 1);
-  assert.equal(notifications[0].title, 'Background Task');
-  assert.equal(notifications[0].options.body, 'Finished background session.');
-  assert.equal(notifications[0].options.silent, true);
-  assert.equal(audioPlayCalls, 1);
-  assert.equal(hostSoundFallbackCalls, 0);
+  assert.equal(notifications.length, 2);
+  assert.equal(notifications[1].title, 'Background Task');
+  assert.equal(notifications[1].options.body, 'Finished background session.');
+  assert.equal(notifications[1].options.silent, true);
+  assert.equal(audioPlayCalls, 2);
 
-  // Clicking notification focuses window and opens sess-b.
-  notifications[0].onclick();
+  notifications[1].onclick();
   assert.equal(winFocused, 1);
   assert.deepEqual(openedSessions, ['sess-b']);
 
   // Ordinary tool approval pendingInteraction is ignored.
-  visible = false;
   pendingStore.set(new Map([['sess-a', { id: 'appr-1', kind: 'approval', toolName: 'bash' }]]));
   await new Promise(resolve => setTimeout(resolve, 15));
-  assert.equal(notifications.length, 1);
+  assert.equal(notifications.length, 2);
 
   // Plan review interaction when Audio.play() is blocked falls back to Host sound playback.
   audioShouldReject = true;
   pendingStore.set(new Map([['sess-a', { callId: 'plan-1', kind: 'plan-review' }]]));
   await new Promise(resolve => setTimeout(resolve, 15));
-  assert.equal(notifications.length, 2);
-  assert.equal(notifications[1].title, 'API Cleanup');
-  assert.equal(notifications[1].options.body, '计划已就绪，需要批准。');
-  assert.equal(notifications[1].options.silent, true);
+  assert.equal(notifications.length, 3);
+  assert.equal(notifications[2].title, 'API Cleanup');
+  assert.equal(notifications[2].options.body, '计划已就绪，需要批准。');
+  assert.equal(notifications[2].options.silent, true);
   assert.equal(hostSoundFallbackCalls, 1);
 
-  // Test button bypasses DND.
-  visible = true;
-  focused = true;
-  const testResult = await controller.sendTest();
-  assert.deepEqual(testResult, { ok: true });
-  assert.equal(notifications.length, 3);
+  // When no custom sound is available, OS default sound is used (silent: false).
+  await controller.pullHostEvents({ baseline: false });
+  assert.equal(notifications.length, 4);
+  assert.equal(notifications[3].options.body, 'OS default sound turn.');
+  assert.equal(notifications[3].options.silent, false);
+
+  // Disabling the master switch suppresses notifications completely.
+  prefsStore.update({ enabled: false });
+  await controller.pullHostEvents({ baseline: false });
+  assert.equal(notifications.length, 4);
 
   controller.stop();
 });

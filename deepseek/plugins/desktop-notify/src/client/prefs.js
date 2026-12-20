@@ -1,24 +1,19 @@
 /**
  * Minimal persistent preferences for desktop-notify.
- * Notification trigger categories are fixed on the Host and not exposed in UI.
+ * Notification trigger categories, always-notify behavior, and sound playback
+ * are fixed rather than exposed as per-option UI toggles.
  */
 
 export const STORAGE_KEY = 'dsh-desktop-notify:prefs:v1';
 
 export const DEFAULT_PREFS = Object.freeze({
   enabled: true,
-  onlyWhenBackground: true,
-  sound: true,
 });
 
 function sanitizePrefs(raw) {
   const input = raw && typeof raw === 'object' ? raw : {};
   return Object.freeze({
     enabled: typeof input.enabled === 'boolean' ? input.enabled : DEFAULT_PREFS.enabled,
-    onlyWhenBackground: typeof input.onlyWhenBackground === 'boolean'
-      ? input.onlyWhenBackground
-      : DEFAULT_PREFS.onlyWhenBackground,
-    sound: typeof input.sound === 'boolean' ? input.sound : DEFAULT_PREFS.sound,
   });
 }
 
