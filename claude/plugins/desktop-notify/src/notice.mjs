@@ -1,6 +1,27 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+
+const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const powershell = [
+  "-NoLogo",
+  "-NoProfile",
+  "-NonInteractive",
+  "-ExecutionPolicy",
+  "Bypass",
+  "-File",
+];
+
+export function defaultDataDir(env = process.env) {
+  const claudeDir = env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+  return (
+    env.CLAUDE_PLUGIN_DATA ||
+    path.join(claudeDir, "plugins", "data", "desktop-notify-dawn-plugins")
+  );
+}
 
 export function plain(value) {
   if (typeof value !== "string") return "";
@@ -267,4 +288,67 @@ export async function notice(event, env = process.env) {
 
   body = excerpt(plain(body), 240);
   return body ? { title: excerpt(title, 80), body } : null;
+}
+
+function winPowerShell() {
+  const sysRoot = process.env.SystemRoot || "C:\\Windows";
+  const full = path.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return fs.existsSync(full) ? full : "powershell.exe";
+}
+
+function winPsEnv() {
+  // 从 PowerShell 7 启动时移除 PSModulePath，避免 Windows PowerShell 5.1 加载 PS7 模块冲突。
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === "psmodulepath") delete env[key];
+  }
+  return env;
+}
+
+export function deliver(item, dataDir = defaultDataDir(), options = {}) {
+  if (process.platform === "win32") {
+    const icon = path.join(dataDir, "Claude.png");
+    if (!fs.existsSync(icon)) return { ok: false, reason: "uninitialized" };
+    // Windows PowerShell 5.1 在 detached: true（DETACHED_PROCESS）下因缺少控制台句柄会以退出码 0 静默跳过脚本；
+    // 且 Windows Toast 无阻塞式授权弹窗，改为隐藏窗口同步投递以保证 stdin 送达并感知失败。
+    const preview = Boolean(options.preview);
+    const args = [
+      ...powershell,
+      path.join(pluginRoot, "windows", "notify.ps1"),
+      ...(preview ? ["-Preview"] : []),
+      "-Icon",
+      icon,
+    ];
+    const r = spawnSync(winPowerShell(), args, {
+      input: JSON.stringify(item),
+      encoding: "utf8",
+      env: winPsEnv(),
+      windowsHide: true,
+      timeout: 7000,
+      stdio: ["pipe", preview ? "pipe" : "ignore", "pipe"],
+    });
+    if (r.error || r.status !== 0) {
+      return {
+        ok: false,
+        reason: "failed",
+        error: r.error?.message || plain(r.stderr || "") || `exit ${r.status}`,
+      };
+    }
+    return { ok: true, output: preview ? r.stdout : "" };
+  }
+  if (process.platform === "darwin") {
+    const exe = path.join(dataDir, "Claude Code.app", "Contents", "MacOS", "Notify");
+    if (!fs.existsSync(exe)) return { ok: false, reason: "uninitialized" };
+    // 脱离钩子进程异步投递，避免首次授权弹窗在超时中被强杀导致系统自动拒绝。
+    const child = spawn(exe, [], {
+      detached: true,
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    child.on("error", () => {});
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify(item));
+    child.unref();
+    return { ok: true };
+  }
+  return { ok: false, reason: "unsupported" };
 }

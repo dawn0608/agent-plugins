@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 let DatabaseSync = null;
@@ -559,25 +559,34 @@ function winPsEnv() {
   return env;
 }
 
-export function deliver(notice, dataDir = defaultDataDir()) {
+export function deliver(notice, dataDir = defaultDataDir(), options = {}) {
   if (win) {
     const icon = path.join(dataDir, "antigravity.png");
-    if (!fs.existsSync(icon)) return false;
-    const child = spawn(winPowerShell(), [...powershell, winScript(), "-Icon", icon], {
-      detached: true,
+    if (!fs.existsSync(icon)) return { ok: false, reason: "uninitialized" };
+    // Windows PowerShell 5.1 在 detached: true（DETACHED_PROCESS）下因缺少控制台句柄会以退出码 0 静默跳过脚本；
+    // 且 Windows Toast 无阻塞式授权弹窗，改为隐藏窗口同步投递以保证 stdin 送达并感知失败。
+    const preview = Boolean(options.preview);
+    const args = [...powershell, winScript(), ...(preview ? ["-Preview"] : []), "-Icon", icon];
+    const r = spawnSync(winPowerShell(), args, {
+      input: JSON.stringify(notice),
+      encoding: "utf8",
       env: winPsEnv(),
       windowsHide: true,
-      stdio: ["pipe", "ignore", "ignore"],
+      timeout: 7000,
+      stdio: ["pipe", preview ? "pipe" : "ignore", "pipe"],
     });
-    child.on("error", () => {});
-    child.stdin.on("error", () => {});
-    child.stdin.end(JSON.stringify(notice));
-    child.unref();
-    return true;
+    if (r.error || r.status !== 0) {
+      return {
+        ok: false,
+        reason: "failed",
+        error: r.error?.message || plain(r.stderr || "") || `exit ${r.status}`,
+      };
+    }
+    return { ok: true, output: preview ? r.stdout : "" };
   }
   if (process.platform === "darwin") {
     const exe = path.join(dataDir, "Antigravity CLI.app", "Contents", "MacOS", "Notify");
-    if (!fs.existsSync(exe)) return false;
+    if (!fs.existsSync(exe)) return { ok: false, reason: "uninitialized" };
     // 脱离钩子进程异步投递，避免首次授权弹窗在超时中被强杀导致系统自动拒绝。
     const child = spawn(exe, [], {
       detached: true,
@@ -587,7 +596,7 @@ export function deliver(notice, dataDir = defaultDataDir()) {
     child.stdin.on("error", () => {});
     child.stdin.end(JSON.stringify(notice));
     child.unref();
-    return true;
+    return { ok: true };
   }
-  return false;
+  return { ok: false, reason: "unsupported" };
 }

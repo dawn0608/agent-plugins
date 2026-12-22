@@ -15,10 +15,17 @@ try {
     notice = await notification(event);
     if (notice && !preview) {
       const dataDir = defaultDataDir();
-      if (!deliver(notice, dataDir) && (process.platform === "darwin" || process.platform === "win32")) {
-        console.error(
-          `Antigravity 通知助手未初始化，请运行：node "${path.join(pluginRoot, "scripts", "setup.mjs")}" --data-dir "${dataDir}"`,
-        );
+      const sent = deliver(notice, dataDir);
+      if (!sent.ok) {
+        if (sent.reason === "uninitialized") {
+          console.error(
+            `Antigravity 通知助手未初始化，请运行：node "${path.join(pluginRoot, "scripts", "setup.mjs")}" --data-dir "${dataDir}"`,
+          );
+        } else if (sent.reason === "failed") {
+          console.error(
+            `Antigravity 通知未送达，请检查系统通知权限${sent.error ? `（${sent.error}）` : ""}。`,
+          );
+        }
       }
     }
   }

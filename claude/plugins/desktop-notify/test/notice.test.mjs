@@ -5,7 +5,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { notice, plain } from "../src/notice.mjs";
+import { deliver, notice, plain } from "../src/notice.mjs";
 
 const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const entry = path.join(pluginRoot, "src", "entry.mjs");
@@ -437,35 +437,23 @@ describe("Claude desktop-notify", () => {
       } else {
         const icon = path.join(dataDir, "Claude.png");
         assert.ok(fs.existsSync(icon));
-        const psEnv = cleanEnv();
-        for (const k of Object.keys(psEnv)) {
-          if (k.toLowerCase() === "psmodulepath") delete psEnv[k];
-        }
-        const psBin = path.join(
-          process.env.SystemRoot || "C:\\Windows",
-          "System32",
-          "WindowsPowerShell",
-          "v1.0",
-          "powershell.exe",
+        const missing = deliver(
+          { title: "未初始化", body: "应返回 uninitialized" },
+          path.join(dataDir, "missing"),
+          { preview: true },
         );
-        const xml = run(
-          fs.existsSync(psBin) ? psBin : "powershell.exe",
-          [
-            "-NoLogo",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            path.join(pluginRoot, "windows", "notify.ps1"),
-            "-Preview",
-            "-Icon",
-            icon,
-          ],
-          { input: "\uFEFF" + JSON.stringify({ title: "测试 <&>\x07\uFFFF", body: "完成 🎉" }), env: psEnv },
+        assert.deepEqual(missing, { ok: false, reason: "uninitialized" });
+
+        // 直接覆盖 deliver() 的 Windows PowerShell 真实拉起与 stdin 传递路径
+        const delivered = deliver(
+          { title: "测试 <&>\x07\uFFFF", body: "完成 🎉" },
+          dataDir,
+          { preview: true },
         );
-        assert.match(xml, /测试 &lt;&amp;&gt;/);
-        assert.match(xml, /完成 🎉/);
-        assert.match(xml, /appLogoOverride/);
+        assert.equal(delivered.ok, true, delivered.error);
+        assert.match(delivered.output, /测试 &lt;&amp;&gt;/);
+        assert.match(delivered.output, /完成 🎉/);
+        assert.match(delivered.output, /appLogoOverride/);
       }
       run(process.execPath, [
         setupScript,
