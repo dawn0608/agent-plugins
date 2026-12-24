@@ -135,11 +135,15 @@ describe("Antigravity status-bar", () => {
     if (!win && process.platform !== "darwin") return;
 
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy status-bar test-"));
+    const testTmp = path.join(home, "tmp");
+    fs.mkdirSync(testTmp, { recursive: true });
     const base = path.join(home, ".gemini", "antigravity-cli");
     const settings = path.join(base, "settings.json");
     const env = cleanEnv({
       HOME: home,
       USERPROFILE: home,
+      TEMP: testTmp,
+      TMP: testTmp,
       SHELL: "/bin/zsh",
       ZDOTDIR: home,
       AGY_STATUS_BAR_CACHE_DIR: path.join(home, "cache"),
@@ -1109,6 +1113,72 @@ console.log(JSON.stringify({command:{data:{groups:[{buckets:[{id:"gemini-5h",rem
           );
         }
       }
+    } finally {
+      removeTree(tmp);
+    }
+  });
+
+  test("--serve 常驻 worker 模式：复用渲染、本地刷新、异常容错与 EOF 退出", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-sb-serve-"));
+    const script = path.join(pluginRoot, "src", "statusline.mjs");
+    const footer = path.join(tmp, "footer");
+    const transcript = path.join(tmp, "transcript.jsonl");
+    const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+    const overlayEnv = win
+      ? { AGY_STATUS_BAR_WINDOWS_FILE: footer }
+      : { AGY_STATUS_BAR_PTY: "1", AGY_STATUS_BAR_REFRESH: "1", AGY_STATUS_BAR_FILE: footer };
+
+    try {
+      const payload1 = JSON.stringify({
+        terminal_width: 110,
+        cycle_mode: "accept-edits",
+        model: { display_name: "Gemini 4 Neon (XHigh)" },
+        transcript_path: transcript,
+        context_window: { context_window_size: 1048576, used_percentage: 42, current_usage: { input_tokens: 200000 } },
+        quota: { "gemini-5h": { remaining_fraction: 0.85, reset_time: "2099-01-01T00:00:00Z" } },
+      });
+      const payload2 = JSON.stringify({
+        terminal_width: 110,
+        cycle_mode: "plan",
+        model: { display_name: "Gemini 4 Neon (XHigh)" },
+        transcript_path: transcript,
+        context_window: { context_window_size: 1048576, used_percentage: 68, current_usage: { input_tokens: 340000 } },
+        quota: { "gemini-5h": { remaining_fraction: 0.79, reset_time: "2099-01-01T00:00:00Z" } },
+      });
+      fs.writeFileSync(
+        transcript,
+        [
+          JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "hi" }),
+          JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", input_tokens: 200000, cache_read_tokens: 0 }),
+        ].join("\n") + "\n",
+      );
+
+      const inputLines = [
+        "R " + Buffer.from(payload1, "utf8").toString("base64"),
+        "R " + Buffer.from("{bad-json", "utf8").toString("base64"),
+        "L",
+        "R " + Buffer.from(payload2, "utf8").toString("base64"),
+      ].join("\n") + "\n";
+
+      const r = spawnSync(process.execPath, [script, "--serve"], {
+        encoding: "utf8",
+        input: inputLines,
+        env: cleanEnv({ HOME: tmp, USERPROFILE: tmp, AGY_STATUS_BAR_CACHE_DIR: path.join(tmp, "cache"), ...overlayEnv }),
+        timeout: 30000,
+      });
+      assert.equal(r.status, 0, [r.error, r.stderr, r.stdout].filter(Boolean).join("\n"));
+      const lines = r.stdout.trim().split(/\r?\n/);
+      assert.equal(lines.length, 5, "READY + 4 responses");
+      assert.equal(lines[0], "READY");
+      assert.ok(lines[1].startsWith("OK "));
+      const out1 = strip(Buffer.from(lines[1].slice(3), "base64").toString("utf8"));
+      assert.match(out1, /accept-edits.*5h 85%.*42%/);
+      assert.equal(lines[2], "ERR", "invalid payload returns ERR without killing worker");
+      assert.equal(lines[3], "OK", "L refresh-local succeeds");
+      assert.ok(fs.existsSync(footer + ".renewed"), "L writes footer.renewed");
+      assert.ok(lines[4].startsWith("OK "), "worker continues serving after ERR");
+      const out2 = strip(Buffer.from(lines[4].slice(3), "base64").toString("utf8"));
+      assert.match(out2, /plan.*5h 79%.*68%/);
     } finally {
       removeTree(tmp);
     }

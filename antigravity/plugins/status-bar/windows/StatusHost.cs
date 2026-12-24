@@ -2,9 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Management;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -102,10 +105,13 @@ internal static class StatusHost {
             do { entries[e.pid]=e; } while (Process32NextW(snap,ref e));
         }
         uint pid=(uint)Process.GetCurrentProcess().Id;
-        for (int i=0;i<12;i++) {
+        for (int i=0;i<6;i++) {
             ProcessEntry e;
             if (!entries.TryGetValue(pid,out e)) break;
             if (string.Equals(e.exe,"agy.exe",StringComparison.OrdinalIgnoreCase)) return Process.GetProcessById((int)pid);
+            // Only traverse through self and cmd.exe shells so nested tool runs
+            // (e.g. powershell/node tests inside agy) never hijack the live session.
+            if (i>0 && !string.Equals(e.exe,"cmd.exe",StringComparison.OrdinalIgnoreCase)) break;
             pid=e.parent;
         }
         return null;
@@ -114,11 +120,32 @@ internal static class StatusHost {
         return "\"" + Regex.Replace(Regex.Replace(value, "(\\\\*)\"", "$1$1\\\""), "(\\\\+)$", "$1$1") + "\"";
     }
     static string Key(Process owner) {return "agy-status-bar-"+owner.Id+"-"+owner.StartTime.ToUniversalTime().Ticks;}
+    static string PipeName(string key) {return key+"-render";}
     // agy stops statusline callbacks after 5 seconds and records a failure, which
-    // surfaces as a TUI error. Keep every callback well inside that window: a
-    // hung stdin or a stalled renderer falls back to the last rendered line.
-    const int InputDeadline=1000,RenderDeadline=3000;
-    static string ReadInput() {
+    // surfaces as a TUI error. Keep the entire callback (startup, stdin, warm pipe
+    // or cold Node render, and cached fallback) well inside that wall-clock budget.
+    const int InputDeadline=1000,RenderDeadline=3000,TotalDeadline=3700,ColdFirstDeadline=4300,StandaloneDeadline=15000;
+    const int PipeConnectTimeoutMs=150,WarmPrewarmTimeoutMs=8000,LocalDebounceMs=1000;
+    enum PipeStatus { Unavailable, Success, RenderFailed }
+    static int RemainingMs(Stopwatch started,int deadlineMs) {
+        int left=deadlineMs-(int)started.ElapsedMilliseconds;
+        return left>0?left:0;
+    }
+    static void ObserveFault(Task task) {
+        if(task!=null) task.ContinueWith(delegate(Task t) {var _=t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
+    }
+    static bool ReadExact(Stream stream,byte[] buffer,int count) {
+        int offset=0;
+        while(offset<count) {
+            int n=stream.Read(buffer,offset,count-offset);
+            if(n<=0) return false;
+            offset+=n;
+        }
+        return true;
+    }
+    static string ReadInput(Stopwatch started,int deadlineMs) {
+        int waitMs=Math.Min(InputDeadline,RemainingMs(started,deadlineMs));
+        if(waitMs<=0) return null;
         var buffer=new MemoryStream();var gate=new object();
         var reader=new Thread(delegate() {
             var chunk=new byte[8192];
@@ -128,7 +155,7 @@ internal static class StatusHost {
             } catch(Exception) {}
         });
         reader.IsBackground=true;reader.Start();
-        if(!reader.Join(InputDeadline)) return null;
+        if(!reader.Join(waitMs)) return null;
         string input;lock(gate){input=Utf8.GetString(buffer.ToArray());}
         if(input.Length>0 && input[0]=='\uFEFF') input=input.Substring(1);
         return string.IsNullOrWhiteSpace(input) ? null : input;
@@ -145,9 +172,59 @@ internal static class StatusHost {
         if(string.IsNullOrEmpty(line)) return null;
         return line.EndsWith("⠀") ? line : line+"⠀";
     }
-    static bool Render(string input,string file,out string result) {
+    static bool WatcherRunning(string key) {
+        try {using(EventWaitHandle.OpenExisting("Local\\"+key+"-update")) return true;}
+        catch(WaitHandleCannotBeOpenedException) {return false;}
+        catch(Exception) {return false;}
+    }
+    static PipeStatus TryPipeRender(string key,string input,Stopwatch started,int deadlineMs,out string result) {
+        result=null;
+        if(!WatcherRunning(key)) return PipeStatus.Unavailable;
+        int connectBudget=Math.Min(PipeConnectTimeoutMs,RemainingMs(started,deadlineMs));
+        if(connectBudget<=0) return PipeStatus.RenderFailed;
+        NamedPipeClientStream client=null;
+        try {
+            client=new NamedPipeClientStream(".",PipeName(key),PipeDirection.InOut,PipeOptions.None);
+            try {client.Connect(connectBudget);}
+            catch(Exception) {return PipeStatus.Unavailable;}
+            int remaining=RemainingMs(started,deadlineMs);
+            if(remaining<50) return PipeStatus.RenderFailed;
+            int serverTimeout=Math.Min(RenderDeadline,Math.Max(100,remaining-50));
+            byte[] payloadBytes=Utf8.GetBytes(input);
+            string rendered=null;
+            var io=Task.Run<PipeStatus>(delegate() {
+                byte[] req=new byte[8+payloadBytes.Length];
+                Buffer.BlockCopy(BitConverter.GetBytes(serverTimeout),0,req,0,4);
+                Buffer.BlockCopy(BitConverter.GetBytes(payloadBytes.Length),0,req,4,4);
+                Buffer.BlockCopy(payloadBytes,0,req,8,payloadBytes.Length);
+                client.Write(req,0,req.Length);
+                client.Flush();
+                int status=client.ReadByte();
+                if(status!=1) return PipeStatus.RenderFailed;
+                byte[] lenBuf=new byte[4];
+                if(!ReadExact(client,lenBuf,4)) return PipeStatus.RenderFailed;
+                int outLen=BitConverter.ToInt32(lenBuf,0);
+                if(outLen<0 || outLen>4*1024*1024) return PipeStatus.RenderFailed;
+                byte[] outBytes=new byte[outLen];
+                if(outLen>0 && !ReadExact(client,outBytes,outLen)) return PipeStatus.RenderFailed;
+                rendered=Utf8.GetString(outBytes);
+                return PipeStatus.Success;
+            });
+            if(!io.Wait(remaining)) {
+                ObserveFault(io);
+                try {client.Dispose();} catch(Exception) {}
+                return PipeStatus.RenderFailed;
+            }
+            if(io.Status!=TaskStatus.RanToCompletion) return PipeStatus.RenderFailed;
+            if(io.Result==PipeStatus.Success) result=rendered;
+            return io.Result;
+        } catch(Exception) {return PipeStatus.RenderFailed;}
+        finally {if(client!=null){try{client.Dispose();}catch(Exception){}}}
+    }
+    static bool Render(string input,string file,Stopwatch started,int deadlineMs,out string result) {
         result=null;Process child=null;
         try {
+            if(RemainingMs(started,deadlineMs)<150) return false;
             var info=new ProcessStartInfo(NodeExe(), Quote(Script));
             info.UseShellExecute=false;info.CreateNoWindow=true;
             info.RedirectStandardInput=true;info.RedirectStandardOutput=true;info.RedirectStandardError=true;
@@ -159,8 +236,11 @@ internal static class StatusHost {
             var error=Task.Run(()=>child.StandardError.ReadToEnd());
             byte[] bytes=Utf8.GetBytes(input);
             Task.Run(delegate() {try{using(var pipe=child.StandardInput.BaseStream) pipe.Write(bytes,0,bytes.Length);}catch(Exception){}});
-            if(!child.WaitForExit(RenderDeadline)) return false;
-            try {Task.WaitAll(new Task[]{output,error},250);} catch(Exception) {}
+            int maxWait=file!=null&&File.Exists(file)?RenderDeadline:deadlineMs;
+            int waitMs=Math.Min(maxWait,RemainingMs(started,deadlineMs)-100);
+            if(waitMs<=0 || !child.WaitForExit(waitMs)) {ObserveFault(output);ObserveFault(error);return false;}
+            int drainMs=Math.Min(250,Math.Max(50,RemainingMs(started,deadlineMs)));
+            try {Task.WaitAll(new Task[]{output,error},drainMs);} catch(Exception) {}
             if(child.ExitCode!=0 || output.Status!=TaskStatus.RanToCompletion) return false;
             result=output.Result;return true;
         } catch(Exception) {return false;}
@@ -217,7 +297,7 @@ internal static class StatusHost {
     // composer, restore the status line, and fade the hint out.
     static readonly Regex CopyMessage=new Regex(@"^Copied (?:([0-9]+) characters?|[0-9]+ lines? \(([0-9]+) characters?\))(?: |$)");
     static readonly int[] CopyColor={179,186,240};
-    const int CopyLifeMs=2500,CopyFadeMs=500,CopyPollMs=60,IdlePollMs=250,StatPollMs=500;
+    const int CopyLifeMs=2500,CopyFadeMs=500,CopyPollMs=60,IdlePollMs=250,StatPollMs=1000;
     class Notice {
         internal bool Active,Fading;
         internal long Until,FadeAt;
@@ -433,7 +513,334 @@ internal static class StatusHost {
             if(!job.WaitForExit(timeoutMs)) {try {job.Kill();} catch(Exception) {}}
         }
     }
-    static void RefreshLocal(string file) {
+    // Persistent warm Node.js worker shared by live callbacks (via named pipe) and
+    // local transcript/quota refreshes. Eliminates repeated Node.js cold starts on
+    // Windows while auto-restarting whenever statusline.mjs or node-path.txt changes.
+    sealed class WarmWorker : IDisposable {
+        readonly string file;
+        readonly object gate=new object();
+        readonly object launchGate=new object();
+        Process child;
+        StreamWriter stdin;
+        StreamReader stdout;
+        string workerExe;
+        long scriptTick;
+        long scriptLen=-1;
+        bool disposed;
+
+        // Prewarm state is protected strictly by launchGate (never acquires gate)
+        // to preserve a strict lock order: gate -> launchGate.
+        Process prewarmChild;
+        StreamWriter prewarmStdin;
+        StreamReader prewarmStdout;
+        ManualResetEventSlim prewarmDone;
+        string prewarmExe;
+        long prewarmTick;
+        long prewarmLen=-1;
+        bool prewarmReady;
+
+        internal WarmWorker(string file) {this.file=file;}
+
+        static void KillProcess(Process p,bool wait=false) {
+            if(p==null) return;
+            try {if(!p.HasExited) {p.Kill();if(wait) p.WaitForExit(200);}} catch(Exception) {}
+            try {p.Dispose();} catch(Exception) {}
+        }
+
+        static bool Spawn(string exe,string file,int timeoutMs,Action<Process> onStarted,out Process proc,out StreamWriter writer,out StreamReader reader) {
+            proc=null;writer=null;reader=null;
+            var sw=Stopwatch.StartNew();
+            Process p=null;
+            try {
+                var info=new ProcessStartInfo(exe,Quote(Script)+" --serve");
+                info.UseShellExecute=false;info.CreateNoWindow=true;
+                info.RedirectStandardInput=true;info.RedirectStandardOutput=true;info.RedirectStandardError=true;
+                info.StandardOutputEncoding=Utf8;info.StandardErrorEncoding=Utf8;
+                info.EnvironmentVariables["AGY_STATUS_BAR_WINDOWS_FILE"]=file;
+                p=Process.Start(info);
+                if(p==null) return false;
+                if(onStarted!=null) onStarted(p);
+                p.ErrorDataReceived+=delegate(object s,DataReceivedEventArgs e) {};
+                p.BeginErrorReadLine();
+                var w=new StreamWriter(p.StandardInput.BaseStream,Utf8);
+                w.AutoFlush=true;
+                var r=p.StandardOutput;
+                int left=RemainingMs(sw,timeoutMs);
+                if(left<=0) {KillProcess(p);return false;}
+                Task<string> readyTask=r.ReadLineAsync();
+                if(!readyTask.Wait(left) || readyTask.Status!=TaskStatus.RanToCompletion || readyTask.Result!="READY") {
+                    ObserveFault(readyTask);
+                    try {w.Dispose();} catch(Exception) {}
+                    KillProcess(p);
+                    return false;
+                }
+                proc=p;writer=w;reader=r;
+                return true;
+            } catch(Exception) {
+                KillProcess(p);
+                return false;
+            }
+        }
+
+        internal void Prewarm() {
+            string exe=NodeExe();
+            long tick,len;FileStamp(Script,out tick,out len);
+            ManualResetEventSlim done;
+            lock(launchGate) {
+                if(disposed || prewarmDone!=null) return;
+                done=new ManualResetEventSlim(false);
+                prewarmDone=done;
+                prewarmExe=exe;prewarmTick=tick;prewarmLen=len;
+                prewarmReady=false;
+            }
+            Process p;StreamWriter w;StreamReader r;
+            bool ok=Spawn(exe,file,WarmPrewarmTimeoutMs,delegate(Process started) {
+                lock(launchGate) {
+                    if(disposed || prewarmDone!=done) {KillProcess(started);return;}
+                    prewarmChild=started;
+                }
+            },out p,out w,out r);
+            lock(launchGate) {
+                if(ok && !disposed && prewarmDone==done) {
+                    prewarmChild=p;prewarmStdin=w;prewarmStdout=r;prewarmReady=true;
+                } else {
+                    if(w!=null) {try {w.Dispose();} catch(Exception) {}}
+                    KillProcess(p);
+                    if(prewarmDone==done) prewarmChild=null;
+                }
+                done.Set();
+            }
+        }
+
+        void KillWorkerLocked(bool wait=false) {
+            if(stdin!=null) {try {stdin.Dispose();} catch(Exception) {} stdin=null;}
+            stdout=null;
+            if(child!=null) {KillProcess(child,wait);child=null;}
+            workerExe=null;scriptTick=0;scriptLen=-1;
+        }
+
+        void ClaimCompletedPrewarmLocked(string exe,long tick,long len) {
+            Process p=null;StreamWriter w=null;StreamReader r=null;
+            bool match=false;
+            lock(launchGate) {
+                if(prewarmDone==null || !prewarmDone.IsSet) return;
+                if(prewarmReady && prewarmChild!=null) {
+                    p=prewarmChild;w=prewarmStdin;r=prewarmStdout;
+                    match=string.Equals(prewarmExe,exe,StringComparison.OrdinalIgnoreCase) && prewarmTick==tick && prewarmLen==len;
+                }
+                prewarmChild=null;prewarmStdin=null;prewarmStdout=null;prewarmReady=false;
+                try {prewarmDone.Dispose();} catch(Exception) {}
+                prewarmDone=null;
+            }
+            if(p!=null) {
+                if(match && !disposed && child==null && !p.HasExited) {
+                    child=p;stdin=w;stdout=r;workerExe=exe;scriptTick=tick;scriptLen=len;
+                } else {
+                    if(w!=null) {try {w.Dispose();} catch(Exception) {}}
+                    KillProcess(p);
+                }
+            }
+        }
+
+        bool EnsureReadyLocked(int timeoutMs,Stopwatch sw) {
+            if(disposed) return false;
+            string exe=NodeExe();
+            long tick,len;FileStamp(Script,out tick,out len);
+            ClaimCompletedPrewarmLocked(exe,tick,len);
+            if(child!=null) {
+                bool alive=false;
+                try {alive=!child.HasExited;} catch(Exception) {}
+                if(alive && string.Equals(workerExe,exe,StringComparison.OrdinalIgnoreCase) && scriptTick==tick && scriptLen==len) {
+                    return true;
+                }
+                KillWorkerLocked();
+            }
+            ManualResetEventSlim waitPrewarm=null;
+            Process obsoletePrewarm=null;
+            lock(launchGate) {
+                if(prewarmDone!=null && !prewarmDone.IsSet) {
+                    bool same=string.Equals(prewarmExe,exe,StringComparison.OrdinalIgnoreCase) && prewarmTick==tick && prewarmLen==len;
+                    if(same) {
+                        waitPrewarm=prewarmDone;
+                    } else {
+                        obsoletePrewarm=prewarmChild;
+                        prewarmChild=null;
+                        prewarmDone=null;
+                    }
+                }
+            }
+            if(obsoletePrewarm!=null) KillProcess(obsoletePrewarm);
+            if(waitPrewarm!=null) {
+                int left=RemainingMs(sw,timeoutMs);
+                if(left<=0) return false;
+                try {if(!waitPrewarm.Wait(left)) return false;} catch(Exception) {return false;}
+                ClaimCompletedPrewarmLocked(exe,tick,len);
+                if(child!=null) {
+                    bool alive=false;
+                    try {alive=!child.HasExited;} catch(Exception) {}
+                    if(alive) return true;
+                    KillWorkerLocked();
+                }
+            }
+            int spawnBudget=RemainingMs(sw,timeoutMs);
+            if(spawnBudget<100) return false;
+            Process p;StreamWriter w;StreamReader r;
+            if(!Spawn(exe,file,spawnBudget,null,out p,out w,out r)) return false;
+            if(disposed) {
+                if(w!=null) {try {w.Dispose();} catch(Exception) {}}
+                KillProcess(p);
+                return false;
+            }
+            child=p;stdin=w;stdout=r;workerExe=exe;scriptTick=tick;scriptLen=len;
+            return true;
+        }
+
+        internal bool Render(string payload,int timeoutMs,out string result) {
+            result=null;
+            var sw=Stopwatch.StartNew();
+            bool entered=false;
+            try {
+                entered=Monitor.TryEnter(gate,timeoutMs);
+                if(!entered || disposed) return false;
+                if(!EnsureReadyLocked(timeoutMs,sw)) return false;
+                int left=RemainingMs(sw,timeoutMs);
+                if(left<=0) return false;
+                stdin.WriteLine("R "+Convert.ToBase64String(Utf8.GetBytes(payload)));
+                Task<string> lineTask=stdout.ReadLineAsync();
+                if(!lineTask.Wait(left)) {
+                    ObserveFault(lineTask);
+                    KillWorkerLocked();
+                    return false;
+                }
+                if(lineTask.Status!=TaskStatus.RanToCompletion) {KillWorkerLocked();return false;}
+                string resp=lineTask.Result;
+                if(resp==null) {KillWorkerLocked();return false;}
+                if(resp.StartsWith("OK ")) {
+                    result=Utf8.GetString(Convert.FromBase64String(resp.Substring(3)));
+                    return true;
+                }
+                if(resp=="ERR") return false;
+                KillWorkerLocked();
+                return false;
+            } catch(Exception) {
+                if(entered) KillWorkerLocked();
+                return false;
+            } finally {
+                if(entered) Monitor.Exit(gate);
+            }
+        }
+
+        internal bool RefreshLocal(int timeoutMs) {
+            var sw=Stopwatch.StartNew();
+            bool entered=false;
+            try {
+                entered=Monitor.TryEnter(gate,timeoutMs);
+                if(!entered || disposed) return false;
+                if(!EnsureReadyLocked(timeoutMs,sw)) return false;
+                int left=RemainingMs(sw,timeoutMs);
+                if(left<=0) return false;
+                stdin.WriteLine("L");
+                Task<string> lineTask=stdout.ReadLineAsync();
+                if(!lineTask.Wait(left)) {
+                    ObserveFault(lineTask);
+                    KillWorkerLocked();
+                    return false;
+                }
+                if(lineTask.Status!=TaskStatus.RanToCompletion) {KillWorkerLocked();return false;}
+                string resp=lineTask.Result;
+                if(resp=="OK") return true;
+                if(resp=="ERR") return false;
+                KillWorkerLocked();
+                return false;
+            } catch(Exception) {
+                if(entered) KillWorkerLocked();
+                return false;
+            } finally {
+                if(entered) Monitor.Exit(gate);
+            }
+        }
+
+        public void Dispose() {
+            Process pPrewarm=null;StreamWriter wPrewarm=null;ManualResetEventSlim donePrewarm=null;
+            lock(launchGate) {
+                disposed=true;
+                pPrewarm=prewarmChild;wPrewarm=prewarmStdin;donePrewarm=prewarmDone;
+                prewarmChild=null;prewarmStdin=null;prewarmStdout=null;prewarmReady=false;prewarmDone=null;
+            }
+            if(wPrewarm!=null) {try {wPrewarm.Dispose();} catch(Exception) {}}
+            KillProcess(pPrewarm,true);
+            if(donePrewarm!=null) {try {donePrewarm.Set();} catch(Exception) {}}
+            // Interrupt any active worker outside gate first so Dispose cannot stall on a hung script.
+            Process active=child;
+            if(active!=null) {try {if(!active.HasExited) active.Kill();} catch(Exception) {}}
+            lock(gate) {KillWorkerLocked(true);}
+        }
+    }
+    static PipeSecurity CurrentUserPipeSecurity() {
+        var sec=new PipeSecurity();
+        using(var id=WindowsIdentity.GetCurrent()) {
+            if(id!=null && id.User!=null) {
+                sec.AddAccessRule(new PipeAccessRule(id.User,PipeAccessRights.FullControl,AccessControlType.Allow));
+            }
+        }
+        return sec;
+    }
+    static void HandlePipeClient(NamedPipeServerStream conn,WarmWorker worker) {
+        using(conn) {
+            try {
+                byte[] hdr=new byte[8];
+                if(!ReadExact(conn,hdr,8)) return;
+                int timeoutMs=BitConverter.ToInt32(hdr,0);
+                int payloadLen=BitConverter.ToInt32(hdr,4);
+                if(payloadLen<=0 || payloadLen>4*1024*1024) return;
+                byte[] payloadBytes=new byte[payloadLen];
+                if(!ReadExact(conn,payloadBytes,payloadLen)) return;
+                int clampedTimeout=Math.Max(100,Math.Min(RenderDeadline,timeoutMs));
+                string payload=Utf8.GetString(payloadBytes);
+                string rendered;
+                if(worker.Render(payload,clampedTimeout,out rendered) && rendered!=null) {
+                    byte[] outBytes=Utf8.GetBytes(rendered);
+                    byte[] resp=new byte[5+outBytes.Length];
+                    resp[0]=1;
+                    Buffer.BlockCopy(BitConverter.GetBytes(outBytes.Length),0,resp,1,4);
+                    Buffer.BlockCopy(outBytes,0,resp,5,outBytes.Length);
+                    conn.Write(resp,0,resp.Length);
+                } else {
+                    conn.WriteByte(0);
+                }
+                conn.Flush();
+            } catch(Exception) {}
+        }
+    }
+    static void ServePipe(string pipeName,WarmWorker worker,ManualResetEvent stopEvent) {
+        var security=CurrentUserPipeSecurity();
+        while(!stopEvent.WaitOne(0)) {
+            NamedPipeServerStream server=null;
+            try {
+                server=new NamedPipeServerStream(
+                    pipeName,
+                    PipeDirection.InOut,
+                    8,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous,
+                    65536,
+                    65536,
+                    security);
+                IAsyncResult ar=server.BeginWaitForConnection(null,null);
+                int hit=WaitHandle.WaitAny(new WaitHandle[]{stopEvent,ar.AsyncWaitHandle});
+                if(hit==0) {server.Dispose();break;}
+                server.EndWaitForConnection(ar);
+                NamedPipeServerStream conn=server;
+                server=null;
+                ThreadPool.QueueUserWorkItem(delegate(object _) {HandlePipeClient(conn,worker);});
+            } catch(Exception) {
+                if(server!=null) {try {server.Dispose();} catch(Exception) {}}
+                if(stopEvent.WaitOne(50)) break;
+            }
+        }
+    }
+    static void RefreshLocal(WarmWorker worker,string file) {
+        if(worker!=null && worker.RefreshLocal(4000)) return;
         string args=Quote(Script)+" --refresh-local";
         RunWorker(args,file,4000);
     }
@@ -449,11 +856,17 @@ internal static class StatusHost {
             if (!own) return;
             try {
                 using(var wake=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\"+key+"-update"))
-                using(var exited=new EventWaitHandle(false,EventResetMode.ManualReset)) {
+                using(var exited=new EventWaitHandle(false,EventResetMode.ManualReset))
+                using(var stopPipe=new ManualResetEvent(false))
+                using(var worker=new WarmWorker(file)) {
                     exited.SafeWaitHandle=new SafeWaitHandle(owner.Handle,false);
                     string ownerExe="";
                     try {ownerExe=OwnerExecutable(owner);} catch(Exception) {}
                     string settingsArgs=SettingsArguments(owner);
+                    var pipeThread=new Thread(delegate() {ServePipe(PipeName(key),worker,stopPipe);});
+                    pipeThread.IsBackground=true;
+                    pipeThread.Start();
+                    ThreadPool.QueueUserWorkItem(delegate(object _) {try {worker.Prewarm();} catch(Exception) {}});
                     FreeConsole();AttachConsole((uint)owner.Id);
                     SafeFileHandle console=null;
                     try {console=CreateFileW("CONOUT$",0xC0000000,3,IntPtr.Zero,3,0,IntPtr.Zero);} catch(Exception) {}
@@ -480,8 +893,13 @@ internal static class StatusHost {
                                     lastKey=curKey;previous=null;
                                     string tPath=native.Length>=7 ? native[6].Trim() : "";
                                     string qPath=native.Length>=8 ? native[7].Trim() : "";
-                                    if (tPath!=watchedTranscript) {watchedTranscript=tPath;FileStamp(watchedTranscript,out transcriptTick,out transcriptLen);}
-                                    if (qPath!=watchedQuota) {watchedQuota=qPath;FileStamp(watchedQuota,out quotaTick,out quotaLen);}
+                                    watchedTranscript=tPath;
+                                    watchedQuota=qPath;
+                                    // A native render just inspected the transcript and shared quota;
+                                    // sync stamps immediately so we don't fire a redundant local refresh.
+                                    FileStamp(watchedTranscript,out transcriptTick,out transcriptLen);
+                                    FileStamp(watchedQuota,out quotaTick,out quotaLen);
+                                    lastLocalMs=NowMs();
                                 }
                             }
                             isSharedQuota=!string.IsNullOrEmpty(watchedQuota) &&
@@ -512,10 +930,10 @@ internal static class StatusHost {
                             FileStamp(pollQuota,out qTick,out qLen);
                             bool dirty=(!string.IsNullOrEmpty(watchedTranscript)&&(tTick!=transcriptTick||tLen!=transcriptLen)) ||
                                 (!string.IsNullOrEmpty(pollQuota)&&(qTick!=quotaTick||qLen!=quotaLen));
-                            if(dirty && nowMs-lastLocalMs>=300) {
+                            if(dirty && nowMs-lastLocalMs>=LocalDebounceMs) {
                                 transcriptTick=tTick;transcriptLen=tLen;quotaTick=qTick;quotaLen=qLen;
                                 lastLocalMs=nowMs;
-                                try {RefreshLocal(file);} catch(Exception) {}
+                                try {RefreshLocal(worker,file);} catch(Exception) {}
                                 if(owner.HasExited) break;
                                 overlay=Lines(file+".renewed");native=Lines(file);
                                 if (native.Length>=6 && native[2]!=lastKey) needReload=true;
@@ -542,7 +960,11 @@ internal static class StatusHost {
                         }
                         if(console!=null&&!console.IsInvalid) {try {CopyNotice(console,native,overlay,notice,ref previous);} catch(Exception) {}}
                     }
-                    } finally {if(console!=null) console.Dispose();}
+                    } finally {
+                        stopPipe.Set();
+                        try {pipeThread.Join(500);} catch(Exception) {}
+                        if(console!=null) console.Dispose();
+                    }
                 }
             } finally {
                 try {if(Directory.Exists(dir)) Directory.Delete(dir,true);} catch(Exception) {}
@@ -551,20 +973,34 @@ internal static class StatusHost {
         }
     }
     static int Main(string[] args) {
+        var started=Stopwatch.StartNew();
         try {
             if(args.Length==3 && args[0]=="--watch") {
                 using(var owner=Process.GetProcessById(int.Parse(args[1]))) {
                     if(owner.StartTime.ToUniversalTime().Ticks==long.Parse(args[2])) Watch(owner);
                 }
             } else {
-                string input=ReadInput();
-                Process owner=null;string file=null;
+                string input=ReadInput(started,InputDeadline);
+                Process owner=null;string file=null;string key=null;
                 try {
                     owner=Owner();
-                    if(owner!=null) {var dir=Path.Combine(Path.GetTempPath(),Key(owner));Directory.CreateDirectory(dir);file=Path.Combine(dir,"footer");}
-                } catch(Exception) {file=null;}
-                string result;
-                if(input==null || !Render(input,file,out result)) result=Cached(file);
+                    if(owner!=null) {
+                        key=Key(owner);
+                        var dir=Path.Combine(Path.GetTempPath(),key);
+                        Directory.CreateDirectory(dir);
+                        file=Path.Combine(dir,"footer");
+                    }
+                } catch(Exception) {file=null;key=null;}
+                int budget=file==null?StandaloneDeadline:(File.Exists(file)?TotalDeadline:ColdFirstDeadline);
+                string result=null;
+                if(input!=null) {
+                    PipeStatus pipeStatus=PipeStatus.Unavailable;
+                    if(key!=null) pipeStatus=TryPipeRender(key,input,started,budget,out result);
+                    if(pipeStatus==PipeStatus.Unavailable) {
+                        if(!Render(input,file,started,budget,out result)) result=null;
+                    }
+                }
+                if(result==null) result=Cached(file);
                 if(result==null) {if(owner!=null) owner.Dispose();return 1;}
                 if(file!=null && result.EndsWith("⠀")) {try {Signal(owner,file);}catch(Exception){}}
                 if(owner!=null) owner.Dispose();

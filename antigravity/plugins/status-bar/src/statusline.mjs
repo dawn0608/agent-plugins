@@ -1256,10 +1256,74 @@ function renew(command, flags) {
   writeRenewedFromLocal(Date.now() / 1000);
 }
 
+function handleRenderPayload(rawText) {
+  let input;
+  try {
+    input = JSON.parse(rawText.replace(/^\uFEFF/, "").trim() || "{}");
+    return {ok: true, out: terminalFooter(input || {})};
+  } catch {
+    if (input) return {ok: true, out: safeLine(formatStatus(input))};
+    return {ok: false, out: ""};
+  }
+}
+
+function serve() {
+  const exitClean = () => process.exit(0);
+  process.stdin.on("error", exitClean);
+  process.stdout.on("error", exitClean);
+  process.stdout.write("READY\n");
+  process.stdin.setEncoding("utf8");
+  let buf = "";
+  const handleLine = (rawLine) => {
+    const line = rawLine.replace(/\r$/, "");
+    if (!line) return;
+    if (line === "L") {
+      try {
+        if (scheduled) writeRenewedFromLocal();
+        process.stdout.write("OK\n");
+      } catch {
+        process.stdout.write("ERR\n");
+      }
+      return;
+    }
+    if (line.startsWith("R ")) {
+      try {
+        const rawPayload = Buffer.from(line.slice(2), "base64").toString("utf8");
+        const res = handleRenderPayload(rawPayload);
+        if (res.ok) {
+          process.stdout.write("OK " + Buffer.from(res.out, "utf8").toString("base64") + "\n");
+        } else {
+          process.stdout.write("ERR\n");
+        }
+      } catch {
+        process.stdout.write("ERR\n");
+      }
+      return;
+    }
+    process.stdout.write("ERR\n");
+  };
+  process.stdin.on("data", (chunk) => {
+    buf += chunk;
+    for (;;) {
+      const nl = buf.indexOf("\n");
+      if (nl < 0) break;
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      handleLine(line);
+    }
+  });
+  process.stdin.on("end", () => {
+    if (buf.trim()) handleLine(buf);
+    exitClean();
+  });
+}
+
 export function runStatusBar() {
   let input;
   try {
-    if (process.argv[2] === "--refresh-local") {
+    if (process.argv[2] === "--serve") {
+      serve();
+    } else if (process.argv[2] === "--refresh-local") {
       if (scheduled) writeRenewedFromLocal();
     } else if (process.argv[2] === "--refresh-expired") {
       if (scheduled) renew(process.argv[3], process.argv.slice(4));

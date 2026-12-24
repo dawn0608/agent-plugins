@@ -73,6 +73,17 @@ class WindowsSession {
                 throw new Exception("idle refresh failed; callback cache=" + File.Exists(cache) +
                     ", usage called=" + File.Exists(requests) + ", renewal=" + File.Exists(cache + ".renewed"));
             }
+            // Verify subsequent callbacks reuse the warm watcher pipe and render fresh state cleanly.
+            string warmData = "{\"terminal_width\":100,\"cycle_mode\":\"accept-edits\",\"cwd\":\"C:\\\\warm-pipe\",\"model\":{\"id\":\"Gemini\"},\"transcript_path\":\"" + escapedTranscript + "\",\"context_window\":{\"context_window_size\":1048576,\"used_percentage\":88,\"current_usage\":{\"input_tokens\":4000,\"cache_read_input_tokens\":460000}},\"quota\":{\"gemini-5h\":{\"remaining_fraction\":0.91,\"reset_time\":\"2099-01-01T00:00:00Z\"},\"gemini-weekly\":{\"remaining_fraction\":0.83,\"reset_time\":\"2099-01-01T00:00:00Z\"}}}";
+            using (var warmHost = Process.Start(info)) {
+                warmHost.StandardInput.Write(warmData);
+                warmHost.StandardInput.Close();
+                if (!warmHost.WaitForExit(8000)) { warmHost.Kill(); throw new Exception("warm callback timed out"); }
+                string warmOut = warmHost.StandardOutput.ReadToEnd();
+                if (warmHost.ExitCode != 0 || !warmOut.EndsWith("\u2800") || !warmOut.Contains("warm-pipe") || !warmOut.Contains("accept-edits")) {
+                    throw new Exception("warm callback failed: exit=" + warmHost.ExitCode + " out=" + warmOut);
+                }
+            }
             // Verify local transcript watch picks up /compact CHECKPOINT without any extra usage call.
             File.AppendAllText(transcript,
                 "{\"step_index\":11,\"type\":\"CHECKPOINT\",\"status\":\"DONE\",\"input_tokens\":464000,\"cache_read_tokens\":0,\"output_tokens\":6000,\"content\":\"summary\"}\n",
